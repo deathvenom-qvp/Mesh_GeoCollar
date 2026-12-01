@@ -31,6 +31,7 @@
 #include "concurrency/OSThread.h"
 #include "main.h" // rebootAtMsec
 #include "mesh/AdminKeys.h"
+#include "target_specific.h" // getMacAddr
 
 #if !MESHTASTIC_EXCLUDE_GPS
 #include "GPS.h"
@@ -46,6 +47,11 @@
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <soc/gpio_reg.h>
+
+#if defined(AIO_COLLAR) // the AIO collar board's own outputs and status LED (firmware/aio_collar)
+#include "modules/optional/AioCollar/CollarLed.h"
+#include "modules/optional/AioCollar/CollarModule.h"
+#endif
 
 #if !defined(CONFIG_IDF_TARGET_ESP32S2) && !MESHTASTIC_EXCLUDE_BLUETOOTH
 #include "main.h"
@@ -122,6 +128,48 @@ uint8_t clampU8(uint32_t v)
     return v > UINT8_MAX ? UINT8_MAX : static_cast<uint8_t>(v);
 }
 
+#if defined(AIO_COLLAR)
+/// The AIO collar board drives its own buzzer, vibration motor and shock stage (CollarModule), so
+/// corrections go there instead of out as CaiXianLin frames: GPIO5 is that board's LoRa clock.
+/// Levels keep their number: vibrate and shock use it on the stage's 0..100 scale, and a beep is
+/// always at full volume (a CaiXianLin beep has no level).
+class CollarTransmitter
+{
+  public:
+    bool begin() { return collarModule != nullptr; }
+
+    void start(CollarAction action, uint8_t intensity, uint32_t durationMs)
+    {
+        if (!collarModule)
+            return;
+        const uint16_t ms = durationMs > GEOCOLLAR_MAX_CORRECTION_MS ? GEOCOLLAR_MAX_CORRECTION_MS : durationMs;
+        if (action == CollarAction::Shock) {
+            if (collarModule->start(CollarModule::Action::Shock, intensity, ms))
+                return;
+            // On USB, over the stage's own time budget or after a stage fault: the dog still gets a
+            // correction, the strongest one left.
+            LOG_WARN("GeoCollar: shock refused (%s), vibrating instead", collarModule->lastError);
+            action = CollarAction::Vibrate;
+            intensity = 100;
+        }
+        if (action == CollarAction::Vibrate)
+            collarModule->start(CollarModule::Action::Vibrate, intensity, ms);
+        else
+            collarModule->start(CollarModule::Action::Sound, 100, ms);
+    }
+
+    void stop()
+    {
+        if (collarModule)
+            collarModule->stop("GeoCollar");
+    }
+
+    bool busy() const { return collarModule && collarModule->busy(); }
+
+    /// CollarModule plays the correction by itself: only look again soon.
+    int32_t poll() { return busy() ? 50 : 1000; }
+};
+#else
 /// Sends CaiXianLin frames on the data-line GPIO without blocking the Meshtastic scheduler:
 /// one frame per call to poll(), each started asynchronously on the RMT peripheral.
 class CollarTransmitter
@@ -228,6 +276,7 @@ class CollarTransmitter
     uint32_t frameMs_ = 0; // when the last frame was handed to the RMT driver
     rmt_data_t symbols_[caixianlin::kFrameLength];
 };
+#endif
 
 /// Edges from the receiver chip's data output, queued by the interrupt for RemoteSniffer. Each
 /// entry is the edge's time in us with bit 0 replaced by the level after it.
@@ -408,8 +457,10 @@ class BeaconAdvertiser
         }
         if (name[0] == 0) { // the off half of the cycle
             const Mode want = connectable ? Mode::Quiet : Mode::Off;
-            if (mode_ != want) {
-                BLEAdvertising *adv = BLEDevice::getAdvertising();
+            BLEAdvertising *adv = BLEDevice::getAdvertising();
+            // Again when Meshtastic restarted its own fast advertising (it does after a phone
+            // disconnects), which this pass cannot see in mode_.
+            if (mode_ != want || (want == Mode::Off ? adv->isAdvertising() : nowMs - appliedMs_ >= kBeaconRefreshMs)) {
                 adv->stop();
                 if (connectable) {
                     // What Meshtastic itself advertises (its service, and the name in the scan
@@ -424,6 +475,7 @@ class BeaconAdvertiser
                     if (!adv->start(0))
                         LOG_ERROR("GeoCollar: quiet advertising failed");
                 }
+                appliedMs_ = nowMs;
                 mode_ = want;
             }
             return;
@@ -533,7 +585,8 @@ class SlowAdvertiser
 };
 
 /// Listens for the home anchor's Bluetooth: a beacon by its address, or the base radio by the end
-/// of its Meshtastic Bluetooth name ("Meshtastic_1a2b", where 1a2b ends its node ID). Uses
+/// of its Meshtastic Bluetooth name ("Meshtastic_1a2b" or "BASE_1a2b", where 1a2b ends its MAC
+/// address, which the base sends in the anchor's address). Uses
 /// NimBLE's scanning directly, which the Bluetooth controller runs by itself between windows:
 /// the scan callback runs in NimBLE's task and only keeps the strongest reading for poll().
 /// Bluetooth must be on in the collar's Meshtastic settings, as for the lost beacon.
@@ -548,7 +601,10 @@ class AnchorScanner
         const bool want = anchor.kind != AnchorKind::None && nimbleBluetooth && nimbleBluetooth->isActive() &&
                           (anchor.kind != AnchorKind::BaseRadio || baseNode != 0);
         char suffix[6];
-        snprintf(suffix, sizeof(suffix), "_%04x", (unsigned)(baseNode & 0xFFFF));
+        if (anchor.address[4] || anchor.address[5])
+            snprintf(suffix, sizeof(suffix), "_%02x%02x", anchor.address[4], anchor.address[5]);
+        else // an older base sends no address: the end of the node ID, as before Meshtastic 2.8
+            snprintf(suffix, sizeof(suffix), "_%04x", (unsigned)(baseNode & 0xFFFF));
         const bool same = anchor.kind == kind_ && memcmp(anchor.address, address_, sizeof(address_)) == 0 &&
                           memcmp(suffix, suffix_, sizeof(suffix_)) == 0;
         const uint16_t itvl = home ? kScanHomeItvl : kScanAwayItvl;
@@ -838,7 +894,7 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
         // Settings changed over the mesh or in the Meshtastic app take effect after a restart, which
         // puts them right again; this keeps them right in the seconds before it, too.
         if (keepAwake() && nodeDB)
-            nodeDB->saveToDisk(SEGMENT_CONFIG);
+            nodeDB->saveToDisk(SEGMENT_CONFIG | SEGMENT_MODULECONFIG);
         watchForFixes();
 
         checkPosition(); // a new fix may start a correction, or stop one that is playing
@@ -1147,6 +1203,10 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
     /// Whether the base is answering the collar's reports (see BaseLink). applyGpsPacing() acts on it.
     void runLink(uint32_t now)
     {
+#if defined(AIO_COLLAR)
+        if (collarLed && baseNode_ && link_.heard() && link_.reachable())
+            collarLed->baseHeard(); // status LED: linked to the base station (heard since the start, still answering)
+#endif
         if (!link_.tick(now))
             return;
         LOG_INFO("GeoCollar: base %s", link_.reachable() ? "in reach again" : "out of reach: no answer to the last reports");
@@ -1381,8 +1441,9 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
         }
     }
 
-    /// A command from the base. The caller saves state afterwards.
-    void handleCommand(const proto::Command &cmd)
+    /// A command from the base or the companion app. The caller saves state afterwards. Returns
+    /// false when a beep, vibrate or shock was refused.
+    bool handleCommand(const proto::Command &cmd)
     {
         Settings &s = engine_.settings();
         // The hardware switch turns off every correction, the owner's own included.
@@ -1391,10 +1452,9 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
         if (manual && hardwareDisabled()) {
             LOG_WARN("GeoCollar: command ignored, the hardware switch has corrections off");
             sendStatus(statusType());
-            return;
+            return false;
         }
-        if (manual)
-            autoCorrection_ = false; // the owner's own: plays out wherever the dog is
+        bool done = true;
         switch (cmd.action) {
         case proto::CommandAction::Beep:
             tx_.start(CollarAction::Beep, 0, cmd.durationMs);
@@ -1402,12 +1462,17 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
         case proto::CommandAction::Vibrate:
             tx_.start(CollarAction::Vibrate, cmd.intensity > 99 ? 99 : cmd.intensity, cmd.durationMs);
             break;
-        case proto::CommandAction::Shock:
-            // Manual shock from the owner still respects the level cap and the shock switch.
-            if (s.shockEnabled)
-                tx_.start(CollarAction::Shock, cmd.intensity < s.maxShockLevel ? cmd.intensity : s.maxShockLevel,
-                          cmd.durationMs);
+        case proto::CommandAction::Shock: {
+            // The owner's own shock obeys the fence's rules: shock and corrections on, the dog known to
+            // be inside the fences (never past the line), the level cap, and the per-breach and per-hour limits.
+            const uint8_t level = engine_.manualShock(cmd.intensity, millis(), home_.home());
+            if (level)
+                tx_.start(CollarAction::Shock, level, cmd.durationMs);
+            else
+                LOG_WARN("GeoCollar: manual shock refused: shock or corrections off, the dog not known to be inside, or a limit reached");
+            done = level != 0;
             break;
+        }
         case proto::CommandAction::CorrectionsOff:
             s.correctionsEnabled = false;
             tx_.stop();
@@ -1446,7 +1511,16 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
             ble_.update(nullptr, millis());
             break;
         }
+        // The owner's beep or vibrate plays out wherever the dog is; a shock is cut short past the line, like the
+        // fence's own corrections. A refused command changes nothing.
+        if (manual && done)
+            autoCorrection_ = cmd.action == proto::CommandAction::Shock;
+#if defined(AIO_COLLAR)
+        if (done && collarLed)
+            collarLed->commandReceived(); // status LED: one quick cyan flash
+#endif
         sendStatus(statusType());
+        return done;
     }
 
     /// Meshtastic settings that cost battery and do nothing for a collar, put right in RAM. Runs
@@ -1516,6 +1590,26 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
             LOG_WARN("GeoCollar: Meshtastic's shutdown after %u s on battery turned off: a collar is always on battery",
                      (unsigned)shutdown);
         }
+#if GEOCOLLAR_HAS_GPS
+        // Three presses of the button switch the GPS off for good (Meshtastic 2.8 ignores "disable
+        // triple-click"), and the dog can press it too. A collar without its GPS watches no fence.
+        if (config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_DISABLED) {
+            if (gps)
+                gps->toggleGpsMode(); // on again, and powered up
+            else
+                config.position.gps_mode = meshtastic_Config_PositionConfig_GpsMode_ENABLED;
+            changed = true;
+            LOG_WARN("GeoCollar: GPS switched off (button or app), switched back on: the fence needs it");
+        }
+#endif
+        // Message alerts: Meshtastic turns them on for a board with a buzzer pin (the AIO collar's
+        // training buzzer). A beep or buzz at the dog for every text message, other collars' lost
+        // pleas included, would blur the fence's warnings.
+        if (moduleConfig.external_notification.enabled) {
+            moduleConfig.external_notification.enabled = false;
+            changed = true;
+            LOG_WARN("GeoCollar: Meshtastic's message alerts turned off: a collar's buzzer and motor are for corrections");
+        }
         return changed;
     }
 
@@ -1525,7 +1619,7 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
         if (!powerSave_ || !nodeDB)
             return;
         powerSave_ = false;
-        nodeDB->saveToDisk(SEGMENT_CONFIG);
+        nodeDB->saveToDisk(SEGMENT_CONFIG | SEGMENT_MODULECONFIG);
         if (powerRestart_) {
             LOG_WARN("GeoCollar: restarting in 5 s, to start Bluetooth without Wi-Fi");
             rebootAtMsec = millis() + 5000;
@@ -1533,19 +1627,28 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
     }
 
     /// A freshly installed collar has Meshtastic's default name, "Meshtastic 1a2b". Call it
-    /// "GeoCollar 1a2b" instead, so it is recognisable in the Meshtastic app, in Bluetooth scans and
-    /// on the base page until the base names it after the dog. Runs once, from the first runOnce(),
-    /// when every other module (NodeInfo in particular) exists.
+    /// "GeoCollar 1a2b" instead, so it is recognisable in the Meshtastic app and on the base page
+    /// until the base names it after the dog. Runs once, from the first runOnce(), when every other
+    /// module (NodeInfo in particular) exists.
     void nameFreshCollar()
     {
         if (!nodeDB || !service || applyMeshName())
             return;
-        const unsigned suffix = nodeDB->getNodeNum() & 0xffff;
-        char stock[sizeof(owner.long_name)];
-        snprintf(stock, sizeof(stock), "Meshtastic %04x", suffix);
-        if (strcmp(owner.long_name, stock) != 0)
+        // Meshtastic names a fresh node after the end of its MAC address, but after a factory reset
+        // after its node number, which since 2.8 is a hash of the public key: either is the stock name.
+        uint8_t mac[6] = {};
+        getMacAddr(mac);
+        char stock[sizeof(owner.long_name)], suffix[5];
+        bool fresh = false;
+        for (const unsigned end : {(unsigned)mac[4] << 8 | mac[5], (unsigned)(nodeDB->getNodeNum() & 0xffff)}) {
+            snprintf(suffix, sizeof(suffix), "%04x", end);
+            snprintf(stock, sizeof(stock), "Meshtastic %s", suffix);
+            if ((fresh = strcmp(owner.long_name, stock) == 0))
+                break;
+        }
+        if (!fresh)
             return;
-        snprintf(owner.long_name, sizeof(owner.long_name), "GeoCollar %04x", suffix);
+        snprintf(owner.long_name, sizeof(owner.long_name), "GeoCollar %s", suffix);
         service->reloadOwner(false);
         nodeDB->saveToDisk(SEGMENT_DEVICESTATE | SEGMENT_NODEDATABASE);
         LOG_INFO("GeoCollar: named this collar \"%s\"", owner.long_name);
@@ -1581,9 +1684,9 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
             return;
         p->to = NODENUM_BROADCAST;
         p->want_ack = false;
-        const uint8_t battery = powerStatus ? powerStatus->getBatteryChargePercent() : 255;
+        const uint8_t battery = batteryPct();
         p->decoded.payload.size = proto::encodeHello(p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes),
-                                                     config.security.admin_key_count > 0, engine_.fences().zoneCount > 0, battery);
+                                                     AdminKeys::count() > 0, engine_.fences().zoneCount > 0, battery);
         LOG_INFO("GeoCollar: hello, waiting for a base");
         service->sendToMesh(p, RX_SRC_LOCAL, false);
     }
@@ -1619,7 +1722,8 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
                 // A plain request for a report stays off the mesh: the app asks every few seconds.
                 LOG_INFO("GeoCollar: app command %u", (unsigned)req.action);
                 proto::Command cmd{req.action, req.intensity, req.durationMs, 0};
-                handleCommand(cmd);
+                if (!handleCommand(cmd))
+                    result = proto::AppResult::NotAllowed; // the hardware switch has corrections off
                 if (req.action == proto::CommandAction::CorrectionsOff || req.action == proto::CommandAction::CorrectionsOn)
                     saveState();
                 if (tx_.busy())
@@ -1645,7 +1749,7 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
     void fixForApp()
     {
 #if GEOCOLLAR_HAS_GPS
-        const bool fresh = lastFixTimestamp_ != 0 && millis() - lastFix_.nowMs < 10 * 1000;
+        const bool fresh = lastFix_.nowMs != 0 && millis() - lastFix_.nowMs < 10 * 1000;
         if (!fresh && gps && config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
             !config.position.fixed_position) {
             LOG_INFO("GeoCollar: phone app connected, taking a GPS fix for it");
@@ -1658,8 +1762,8 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
     /// Seconds since the position in the report was taken; kAppNoFixAge if there has been none.
     uint16_t fixAgeSecs() const
     {
-        if (lastFixTimestamp_ == 0)
-            return proto::kAppNoFixAge;
+        if (lastFix_.nowMs == 0)
+            return proto::kAppNoFixAge; // no good fix yet (lastFixTimestamp_ counts poor ones too)
         const uint32_t age = (millis() - lastFix_.nowMs) / 1000;
         return age >= proto::kAppNoFixAge ? proto::kAppNoFixAge - 1 : static_cast<uint16_t>(age);
     }
@@ -1680,19 +1784,28 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
         link_.onSent(millis());
     }
 
+    /// 0..100, or 255 when there is no battery reading: Meshtastic says 0 then on a board with a
+    /// battery pin and 101 on one without (the AIO), which would read as a real level.
+    static uint8_t batteryPct()
+    {
+        return powerStatus && powerStatus->getHasBattery() ? powerStatus->getBatteryChargePercent() : 255;
+    }
+
     proto::StatusReport currentStatus() const
     {
         proto::StatusReport s{};
         s.fenceVersion = engine_.fences().version;
         s.state = static_cast<uint8_t>(engine_.state());
-        s.batteryPct = powerStatus ? powerStatus->getBatteryChargePercent() : 255;
+        s.batteryPct = batteryPct();
         s.latI = lastFix_.latI;
         s.lonI = lastFix_.lonI;
         s.pdopX100 = lastFix_.pdopX100;
         // With no current fix because the GPS's fixes have too few satellites, the report says how
         // many the last one had, so the base can tell the owner why.
         s.sats = fixWatch_.noFix() && ignoredSats_ ? ignoredSats_ : lastFix_.sats;
-        const float c = lastClearance_;
+        // The clearance of the position in this report (the last good fix), not lastClearance_,
+        // which is 0 after a poor fix or on leaving home, to make the GPS look often.
+        const float c = engine_.fences().zoneCount && lastFix_.nowMs ? clearanceM(engine_.fences(), lastFix_.latI, lastFix_.lonI) : 0;
         s.clearanceM = c > 32767 ? 32767 : (c < -32768 ? -32768 : (int16_t)c);
         s.flags = (engine_.settings().correctionsEnabled ? proto::kFlagCorrections : 0) |
                   (engine_.settings().shockEnabled ? proto::kFlagShock : 0) | (beacon_.active() ? proto::kFlagBeacon : 0) |
@@ -1870,7 +1983,7 @@ class GeoCollarModule : public SinglePortModule, private concurrency::OSThread
     bool gpsSameEverywhere_ = false; // the owner's GPS interval wherever the dog is inside (saved)
     bool powerSave_ = false;    // applyPowerSettings() changed a setting that has to be saved
     bool powerRestart_ = false; // and Bluetooth needs a restart to come back
-    bool autoCorrection_ = false; // the correction playing came from the fence, not from the owner
+    bool autoCorrection_ = false; // the correction playing stops past the line (the fence's own, or the owner's shock)
     bool fixForBase_ = false;     // lost, and the base answered again: send it the next good fix at once
     bool loggedFewSats_ = false;  // the last fix was too poor to use, and that has been logged
     uint8_t ignoredSats_ = 0;     // the satellites of the newest fix ignored for too few (0: the newest was used)

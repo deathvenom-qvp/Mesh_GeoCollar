@@ -46,6 +46,9 @@ def test_a_code_links_one_phone_once(tmp_path):
     assert phone.welcome["phone_id"] == body["phone"]["id"] and phone.welcome["collars"][0]["dog"] == "Rex"
     row = client.get("/api/phones").json()["phones"][0]
     assert row["api"] is True and row["enrolled"] and row["code_expires"] is None
+    # The same phone asking again (the answer was lost on the way) gets the same answer, so it is linked.
+    key = phone.key
+    assert phone.enroll().status_code == 200 and phone.key == key
     # Nobody else can use the code afterwards, even with the secret.
     again = papi.TestPhone(client, body["code"])
     r = again.enroll()
@@ -86,6 +89,7 @@ def test_a_new_code_replaces_the_phones_api_key(tmp_path):
 
 
 def test_requests_are_sealed_and_checked(tmp_path, monkeypatch):
+    t0 = time.time()
     client, _ = make(tmp_path)
     _, phone = new_phone(client)
     phone.enroll()
@@ -118,6 +122,16 @@ def test_requests_are_sealed_and_checked(tmp_path, monkeypatch):
     # A phone whose clock is off is told the base's time, and can try again with it.
     code, err = phone.call("collars", ts_ms=int((time.time() - 3600) * 1000))
     assert code == 401 and err["code"] == "clock" and abs(err["server_time"] / 1000 - time.time()) < 5
+    # So is one dated before the base started, close as it is: it may be a recording of a request the
+    # base saw before it restarted, and forgot.
+    code, err = phone.call("collars", ts_ms=int((t0 - 5) * 1000))
+    assert code == 401 and err["code"] == "clock"
+    # The base's clock was 10 minutes ahead when it started, and has been set right since: a phone
+    # with the right time still gets in (the time since the start is not taken from that clock).
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() - 600)
+    assert phone.call("collars")[0] == 200
+    monkeypatch.setattr(time, "time", real)
     # Too big to be anything the app sends.
     r = client.post(papi.PREFIX + "/collars", content=b"x" * (papi.MAX_BODY + 1), headers={"content-type": "application/json"})
     assert r.status_code == 413
@@ -186,6 +200,7 @@ def test_a_phone_passes_on_a_collar_that_cannot_reach_the_base(tmp_path, monkeyp
     s = c["status"]
     assert s["via"] == "phone" and s["via_phone"] == "Ken's phone" and s["lat"] == 40.01 and s["fix_age_s"] == 4
     assert s["state"] == "LOST" and s["beacon_active"] is True and s["no_fix"] is False
+    assert s["received"] == pytest.approx(now[0] - 0.5)  # when the phone got it (age_ms 500), not now
     assert s["phone_pos"] == {"lat": 40.0101, "lon": -75.0201, "accuracy_m": 6.0}
     assert c["track"][-1][1:] == [40.01, -75.02]
     assert c["send_error"]["reason"] == "MAX_RETRANSMIT"  # it says nothing about the mesh
@@ -221,6 +236,22 @@ def test_a_phone_passes_on_a_collar_that_cannot_reach_the_base(tmp_path, monkeyp
     assert phone.call("relay", {**relay_body(), "node_id": "!00000001"}, ts_ms=int(now[0] * 1000))[1]["reason"] == "unknown_collar"
 
 
+def test_a_dog_lost_out_of_reach_of_the_mesh_is_told_once(tmp_path, monkeypatch):
+    from geocollar_base import firmware as fw
+
+    told = []
+    monkeypatch.setattr(fw, "notify_home_assistant", lambda title, message, nid: told.append(nid) or True)
+    client, _ = make(tmp_path)
+    _, phone = new_phone(client)
+    phone.enroll()
+    # The base has not heard the collar: a phone passes on that it is lost. Then the mesh gets through.
+    assert phone.call("relay", relay_body())[1]["recorded"] is True
+    client.app.state.on_status("!a1b2c3d4", {**GOOD, "state": "LOST", "msg_type": "BREACH"})
+    assert told == ["geocollar_lost_a1b2c3d4"]
+    entries = client.get("/api/collars/!a1b2c3d4/log").json()["entries"]
+    assert entries[-2]["via"] == "phone" and entries[-2]["alerted"] is True and "alerted" not in entries[-1]
+
+
 def test_a_collar_inside_the_fence_is_quiet_for_longer_first(tmp_path, monkeypatch):
     client, _ = make(tmp_path)
     _, phone = new_phone(client)
@@ -254,6 +285,23 @@ def test_base_url_setting(tmp_path):
     client.put("/api/phone-access", json={"url": "https://dogs.example.net"})
     assert phone.call("collars")[1]["urls"][0] == "https://dogs.example.net"
     assert client.put("/api/phone-access", json={"url": ""}).json()["url"] == ""
+
+
+def test_phones_are_given_no_address_from_their_own_request(tmp_path):
+    # Docker with no Base URL: the base's own address is the container's, which phones can't use.
+    # The QR code made on the page carries the address the page is open on.
+    client, _ = make(tmp_path)
+    page = TestClient(client.app, base_url="http://192.168.1.20:8099")
+    body = page.post("/api/phones", json={"name": "Ken"}).json()
+    assert body["urls"][0] == "http://192.168.1.20:8100"
+    # On the phone port the Host headers come from anyone on the way (plain HTTP): what the base
+    # seals for the phone never takes an address from them. The app keeps the one that worked.
+    lan = TestClient(client.app.state.phone_app, base_url="http://192.168.1.20:8100",
+                     headers={"x-forwarded-host": "evil.example"})
+    phone = papi.TestPhone(lan, body["code"])
+    assert phone.enroll().status_code == 200
+    for urls in (phone.welcome["urls"], phone.call("collars")[1]["urls"]):
+        assert not any("evil.example" in u or "192.168.1.20" in u for u in urls), urls
 
 
 def test_behind_a_reverse_proxy(tmp_path):
@@ -387,6 +435,12 @@ def test_openapi_document_is_valid_and_up_to_date(tmp_path):
     text = json.dumps(doc)
     for ref in {r.split('"')[0] for r in text.split('"$ref": "')[1:]}:
         assert ref.split("/")[-1] in schemas, ref
+    # Each operation lists the errors it can answer with, and only those.
+    errors = {path.rsplit("/", 1)[1]: sorted(set(item["post"]["responses"]) - {"200", "422"})
+              for path, item in doc["paths"].items()}
+    assert errors == {"enroll": ["400", "403", "410", "413"], "collars": ["401", "409", "413"],
+                      "relay": ["400", "401", "409", "413"]}
+    assert "offline" in schemas["ApiError"]["properties"]["code"]["enum"]
     # docs/phone-api.openapi.json is this document (regenerate it with the line in the file's test).
     if not SPEC.exists() or json.loads(SPEC.read_text()) != doc:
         SPEC.write_text(json.dumps(doc, indent=2) + "\n")

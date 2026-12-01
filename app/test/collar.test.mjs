@@ -234,7 +234,7 @@ test('the firmware collar half accepts the app and answers it', async () => {
   await link.command(Action.BEEP, 0, 1000);
   await link.command(Action.VIBRATE, 40, 1000);
   // Shock is not something a phone may ask for, however well it signs.
-  await assert.rejects(link.command(1, 50, 1000), /does not let phones/);
+  await assert.rejects(link.command(1, 50, 1000), /did not do that: phones are not allowed/);
   assert.equal(link.state, Link.ONLINE, 'a refusal does not end the session');
   await link.stop();
 });
@@ -254,7 +254,10 @@ test('the firmware collar half drops a phone the base removed', async () => {
 test('picks the collar out of the Bluetooth names around', () => {
   const seen = (names, deviceId = 'AA:BB') => matchesCollar(collar, { deviceId, names });
   assert.equal(seen(['BELL_c3d4']), true);
-  assert.equal(seen(['Rex_c3d4']), true, 'renamed, but the node number shows');
+  assert.equal(seen(['Rex_c3d4']), false, 'the suffix is from the MAC address, not the node number');
+  assert.equal(matchesCollar({ ...collar, bleName: '1a2b', dog: '' }, { names: ['Meshtastic_1A2B'] }), true,
+    'a collar still on its default short name, which is its address suffix');
+  assert.equal(matchesCollar({ ...collar, bleName: '', dog: '' }, { names: ['Meshtastic_c3d4'] }), false, 'no short name: no guess');
   assert.equal(seen(['BELL_1234']), true, 'same short name: worth a try, the node number is checked after');
   assert.equal(seen([undefined, 'bell_C3D4']), true);
   assert.equal(seen(['Bella is lost 5551234']), true);

@@ -9,7 +9,9 @@ off-grid LoRa mesh this project runs on. The collar firmware *is* Meshtastic: Ge
 optional module dropped into an unmodified Meshtastic release (the latest patch of the series in
 `firmware/MESHTASTIC_VERSION`),
 and it relies on Meshtastic for the mesh, GPS, encryption (including PKI direct messages), remote
-administration and Wi-Fi/Bluetooth firmware updates. The base station uses the official
+administration and its own over-the-air firmware updates (the base station updates collars over USB).
+The one exception is the AIO collar build, which adds a small battery hook to Meshtastic's `src/Power.cpp`
+(see section 3 of `firmware/aio_collar/README.md`). The base station uses the official
 [Meshtastic Python library](https://github.com/meshtastic/python).
 
 - Meshtastic firmware is licensed under the GNU General Public License v3.0.
@@ -48,8 +50,9 @@ postamble, and the "vibrate at 0" stop frame). No OpenShock source code is copie
   bundling pako, MIT and Zlib) for flashing from the browser, vendored with its licence in
   `base/geocollar_base/static/vendor/esptool-js/`.
 - Meshtastic's [ESP32 unified OTA loader](https://github.com/meshtastic/esp32-unified-ota)
-  v1.0.1 (GPL-3.0) for Wi-Fi updates. `firmware/package.py` downloads its release image and ships
-  it unchanged next to the GeoCollar firmware.
+  v1.0.1 (GPL-3.0), which Meshtastic boots into for its own over-the-air updates. `firmware/package.py`
+  downloads its release image and ships it unchanged next to the GeoCollar firmware; the base itself
+  has no Wi-Fi updates.
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 (MIT), by Kazuhiko
   Arase, for the base's **Connect app** QR code, vendored with its licence in
   `base/geocollar_base/static/vendor/qrcode-generator/`. "QR Code" is a registered trademark of

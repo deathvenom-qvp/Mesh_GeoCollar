@@ -12,7 +12,7 @@
           "phone"
         ],
         "summary": "Link this phone with a Connect app code",
-        "description": "Link a phone with the one-time code from the QR code (see the description above).",
+        "description": "Link a phone with the one-time code from the QR code (see the description above). The\nsame phone asking again (its answer was lost on the way) gets the same answer.",
         "operationId": "enroll",
         "requestBody": {
           "content": {
@@ -45,28 +45,8 @@
               }
             }
           },
-          "401": {
-            "description": "Unknown phone, or clock too far off",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
           "403": {
             "description": "Does not match the code",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Seen before",
             "content": {
               "application/json": {
                 "schema": {
@@ -142,16 +122,6 @@
               }
             }
           },
-          "400": {
-            "description": "Damaged request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Unknown phone, or clock too far off",
             "content": {
@@ -162,28 +132,8 @@
               }
             }
           },
-          "403": {
-            "description": "Does not match the code",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
           "409": {
             "description": "Seen before",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "410": {
-            "description": "Code ran out or was used",
             "content": {
               "application/json": {
                 "schema": {
@@ -272,28 +222,8 @@
               }
             }
           },
-          "403": {
-            "description": "Does not match the code",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
           "409": {
             "description": "Seen before",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "410": {
-            "description": "Code ran out or was used",
             "content": {
               "application/json": {
                 "schema": {
@@ -352,10 +282,11 @@
               "expired",
               "used",
               "not_found",
-              "too_large"
+              "too_large",
+              "offline"
             ],
             "title": "Code",
-            "description": "What to do about it, for the app."
+            "description": "What to do about it, for the app. \"not_found\" and \"offline\" come from Home Assistant's GeoCollar integration: no base set up there, or the base not answering it."
           },
           "server_time": {
             "anyOf": [
@@ -553,7 +484,7 @@
           },
           "ble_name": {
             "default": "",
-            "description": "The start of the collar's Bluetooth name",
+            "description": "The collar's Meshtastic short name: its Bluetooth name is <short>_<the last 4 hex digits of its MAC>, or Meshtastic_<those digits> while the short name is still those digits",
             "title": "Ble Name",
             "type": "string"
           },
@@ -730,7 +661,7 @@
             "type": "boolean"
           },
           "received": {
-            "description": "When the base got it, seconds since 1970 (base's clock)",
+            "description": "When the base got it, or the phone that passed it on, seconds since 1970 (base's clock)",
             "title": "Received",
             "type": "number"
           },
@@ -813,7 +744,7 @@
           },
           "ble_name": {
             "default": "",
-            "description": "The start of the collar's Bluetooth name",
+            "description": "The collar's Meshtastic short name: its Bluetooth name is <short>_<the last 4 hex digits of its MAC>, or Meshtastic_<those digits> while the short name is still those digits",
             "title": "Ble Name",
             "type": "string"
           },

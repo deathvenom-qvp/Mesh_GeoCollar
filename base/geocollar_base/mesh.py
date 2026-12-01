@@ -14,6 +14,26 @@ from . import protocol
 log = logging.getLogger(__name__)
 
 
+def bluetooth_risk(bt) -> str:
+    """Why anyone near the base radio could pair a phone with it, and so command the collars (the
+    radio sends what its phone sends, with the base's key), or "" when its Bluetooth is safe enough.
+    A PIN that reads back as 0 is hidden from this client, so it can't be judged."""
+    from meshtastic.protobuf import config_pb2
+
+    modes = config_pb2.Config.BluetoothConfig.PairingMode
+    if not bt.enabled:
+        return ""
+    if bt.mode == modes.Value("NO_PIN"):
+        why = "Bluetooth on the base radio needs no PIN"
+    elif bt.mode == modes.Value("FIXED_PIN") and bt.fixed_pin == 123456:
+        why = "Bluetooth on the base radio uses Meshtastic's default PIN 123456"
+    else:
+        return ""
+    return (f"{why}: anyone who pairs a phone with the base radio can command the collars, shock included. In the "
+            "Meshtastic app (Settings > Bluetooth) set a fixed PIN of your own, or turn Bluetooth off if no home "
+            "anchor uses the base radio.")
+
+
 def _hops(packet: dict) -> int | None:
     start, left = packet.get("hopStart"), packet.get("hopLimit")
     return start - left if start is not None and left is not None else None
@@ -81,6 +101,9 @@ class MeshLink:
         pub.subscribe(self._on_receive, "meshtastic.receive")
         pub.subscribe(self._on_lost, "meshtastic.connection.lost")
         log.info("connected to base node %s", self.iface.getMyNodeInfo().get("user", {}).get("id"))
+        risk = bluetooth_risk(self.iface.localNode.localConfig.bluetooth)
+        if risk:
+            log.warning(risk)
 
     def _on_lost(self, interface=None):  # noqa: ARG002 - pubsub signature
         log.warning("lost the connection to the Meshtastic node; will retry")
@@ -251,6 +274,26 @@ class MeshLink:
                             portNum=portnums_pb2.PortNum.NODEINFO_APP, wantResponse=True)
         log.info("asked %s for its NodeInfo (the base radio has no public key for it)", node_id)
 
+    def short_name(self, node_id: str) -> str:
+        """A node's Meshtastic short name as the radio last heard it, or "" if it has none of its own.
+        One made of the end of the node ID is only a stand-in (the library's, or ensure_contact's):
+        Meshtastic 2.8 names a node after the end of its MAC address, and numbers it by its key."""
+        user = ((getattr(self.iface, "nodes", None) or {}).get(node_id) or {}).get("user") or {}
+        short = user.get("shortName") or ""
+        return "" if short == node_id[-4:] else short
+
+    def base_mac(self) -> str:
+        """The base radio's MAC address, "AA:BB:CC:DD:EE:FF", or "" if it is not known."""
+        import base64
+
+        if not self.iface:
+            return ""
+        try:
+            mac = base64.b64decode(((self.iface.getMyNodeInfo() or {}).get("user") or {}).get("macaddr") or "")
+        except ValueError:
+            return ""
+        return protocol.format_bt_address(mac) if len(mac) == 6 else ""
+
     def send_fences(self, node_id: str, zones: list[protocol.Zone], fence_version: int,
                     pulses: protocol.Pulses | None = None) -> int:
         chunks = protocol.fence_chunks(zones, fence_version, pulses)
@@ -262,7 +305,8 @@ class MeshLink:
 
     def base_info(self) -> dict:
         """What the page shows about the base radio: identity, public key (base64, for collars'
-        admin keys), firmware and radio settings, and anything that would stop collars working."""
+        admin keys), firmware and radio settings, and anything that would stop collars working or let
+        others command them."""
         if not self.iface:
             return {}
         import base64
@@ -282,6 +326,7 @@ class MeshLink:
         out["public_key"] = key
         meta = getattr(self.iface, "metadata", None)
         out["firmware"] = getattr(meta, "firmware_version", "") or ""
+        out["has_wifi"] = bool(getattr(meta, "hasWifi", False))  # an ESP32 board: never an nRF52
         issues = []
         if cfg is not None:
             from meshtastic.protobuf import config_pb2
@@ -305,6 +350,9 @@ class MeshLink:
             out["default_slot"] = not primary.name and not (lora and (lora.channel_num or lora.override_frequency))
         try:  # home mode with the base radio as the anchor needs its Bluetooth on
             out["bluetooth"] = bool(cfg.bluetooth.enabled) if cfg is not None else None
+            risk = bluetooth_risk(cfg.bluetooth) if cfg is not None else ""
+            if risk:
+                issues.append(risk)
         except AttributeError:
             out["bluetooth"] = None
         if user.get("isLicensed"):

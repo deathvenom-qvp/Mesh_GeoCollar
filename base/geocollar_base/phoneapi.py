@@ -184,7 +184,9 @@ class ApiError(BaseModel):
     """Errors are not encrypted: they say only what went wrong with the envelope."""
     detail: str
     code: Literal["bad_request", "unknown_phone", "clock", "replay", "expired", "used", "not_found",
-                  "too_large"] = Field(description="What to do about it, for the app.")
+                  "too_large", "offline"] = Field(description="What to do about it, for the app. \"not_found\" "
+                                                  "and \"offline\" come from Home Assistant's GeoCollar integration: "
+                                                  "no base set up there, or the base not answering it.")
     server_time: int | None = Field(None, description="The base's clock in milliseconds, with code \"clock\".")
 
 
@@ -216,7 +218,8 @@ class CollarCode(BaseModel):
     node_id: str = Field(description="Meshtastic node ID, like !a1b2c3d4")
     dog: str = ""
     pin: int | None = Field(None, description="The collar's Bluetooth PIN, when the base knows it")
-    ble_name: str = Field("", description="The start of the collar's Bluetooth name")
+    ble_name: str = Field("", description="The collar's Meshtastic short name: its Bluetooth name is <short>_<the last "
+                          "4 hex digits of its MAC>, or Meshtastic_<those digits> while the short name is still those digits")
     sim: bool = Field(False, description="A simulated collar: nothing to connect to")
 
 
@@ -249,7 +252,7 @@ class CollarStatus(BaseModel):
 
 
 class CollarState(CollarStatus):
-    received: float = Field(description="When the base got it, seconds since 1970 (base's clock)")
+    received: float = Field(description="When the base got it, or the phone that passed it on, seconds since 1970 (base's clock)")
     via: Literal["mesh", "phone", "sim"] = "mesh"
     via_phone: str | None = Field(None, description="Which phone passed it on, with via \"phone\"")
     fix_age_s: int | None = Field(None, description="How old the GPS fix was when the report was made, when known")

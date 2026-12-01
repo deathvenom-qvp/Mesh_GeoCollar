@@ -80,7 +80,7 @@ Same 20-byte layout; Breach is sent the moment the collar enters Lost, and every
 | --- | --- | --- |
 | 2 | 2 | fence version held |
 | 4 | 1 | state: 0 no fence, 1 inside, 2 warning, 3 outside, 4 lost |
-| 5 | 1 | battery % (255 unknown) |
+| 5 | 1 | battery % (255 unknown, also when Meshtastic sees no battery) |
 | 6 | 4 | latitude, int32 × 1e7 |
 | 10 | 4 | longitude, int32 × 1e7 |
 | 14 | 2 | PDOP × 100 |
@@ -89,7 +89,7 @@ Same 20-byte layout; Breach is sent the moment the collar enters Lost, and every
 | 19 | 1 | flags: bit 0 corrections enabled, bit 1 shock enabled, bit 2 lost beacon on, bit 3 lost beacon silenced, bit 4 no current GPS fix, bit 5 the collar reads sequence numbers on Owner and Config, bit 6 the collar holds the key of at least one phone app (section 8), bit 7 home mode: near the home anchor with the GPS off (0.19.2 on) |
 
 With bit 4 set the position is the last one the collar had (0, 0 if it has had none since it
-started) and the clearance belongs to that position. A fix counts as current for the GPS interval
+started) and the clearance belongs to that position (0 with no position or no fences). A fix counts as current for the GPS interval
 plus a minute, or for 45 s when the GPS runs all the time (an interval of 10 s or less). With
 fences loaded the collar sends a Status when a fix goes missing and when it comes back, at most
 one such report in 5 minutes, and keeps its GPS searching instead of letting Meshtastic rest it
@@ -117,13 +117,24 @@ The collar refuses a command whose sequence number is not higher than the last o
 cannot be played back. Golden bytes: vibrate 40 for 1500 ms, sequence 1763085600:
 `02 04 02 28 dc05 208d1669`.
 
-A manual shock is only sent when shock is enabled on the collar, and is capped at its maximum level.
-With the collar's hardware switch off (GEOCOLLAR_DISABLE_PIN held low) manual beep, vibrate and
-shock are refused as well as the fence's own corrections.
+From collar firmware 0.20.0 a manual shock obeys the same rules as the fence's own (older
+firmware plays a manual shock whenever shock is on): the collar plays it only with shock and
+corrections on and the dog inside the fences (state inside or warning, never past the line or
+lost), located by a good fix since the fences were set or lost mode was cleared (or near its home
+anchor in home mode, with the GPS off), at a level of at least 1, capped at its maximum level, and
+it counts towards the per-breach and per-hour shock limits; otherwise it is refused (and logged).
+The base refuses to send one with a level outside 1..30, or to a collar whose last report does not
+say inside or warning. With the collar's hardware switch off (GEOCOLLAR_DISABLE_PIN held low; the
+Heltec collar only) manual beep, vibrate and shock are refused as well as the fence's own
+corrections.
+
+On the AIO collar board the same commands drive the board's own buzzer, motor and shock stage:
+see section 2 of `firmware/aio_collar/README.md` for how the levels come out there. If its stage
+refuses a shock (USB power, its own time budget, a latched fault), the collar vibrates instead.
 
 A correction lasts for its duration from the first frame the collar sends to the receiver. One
-the fence started is cut short the moment a fix puts the dog past the line; one the owner sent
-plays out.
+the fence started, and from collar firmware 0.20.0 a manual shock, is cut short the moment a fix
+puts the dog past the line; a manual beep or vibrate plays out.
 
 ## 5. Owner (base to collar)
 
@@ -155,7 +166,7 @@ the message again, numbered, when such a collar last got it without one.
 | 2 | 2 | report interval, seconds: 30..3600, or 0 for the firmware's default (10 minutes) |
 | 4 | 4 | sequence number, optional (never 0) |
 | 8 | 1 | home anchor kind, optional (only after a sequence number): 0 off, 1 Bluetooth beacon, 2 the base radio |
-| 9 | 6 | the beacon's Bluetooth address, most significant byte first (zeros for the other kinds) |
+| 9 | 6 | the anchor's address, most significant byte first: the beacon's Bluetooth address, or for the base radio its MAC (zeros when unknown, and for kind 0) |
 | 15 | 1 | signal threshold, dBm, signed: -100..-30 |
 | 16 | 1 | GPS interval inside the fences, optional (only after the anchor): bits 0-6 seconds, 0..30, 0 = always on; bit 7 that interval everywhere inside (0.19.6 on) |
 
@@ -168,8 +179,10 @@ Golden bytes for 300 s: `02 07 2c01`, and with sequence number 1763085600: `02 0
 The home anchor (0.19.2 on) turns home mode on or off: while the collar hears the anchor at the
 threshold or stronger, it turns its GPS off (see [hardware.md](hardware.md#home-mode)). A beacon
 is matched by its address; the base radio by its Meshtastic Bluetooth name, which ends in `_`
-and the last four hex digits of the node ID of the base that sent the collar its fences (so the
-base radio needs no address). A kind above 2 or a threshold out of range makes the whole message
+and the last four hex digits of the radio's MAC address. For the base radio the base sends that
+MAC in the address bytes (0.20.0 on). With zeros there, as older bases send, the collar looks for
+the last four hex digits of the base's node ID instead, which only matches a base radio on
+Meshtastic before 2.8 (2.8 makes the node ID a hash of the public key). A kind above 2 or a threshold out of range makes the whole message
 refused; fewer than 8 bytes after the number are ignored, as room for later settings. The collar
 keeps the anchor in `/prefs/geocollar-home.bin`. Firmware before 0.19.2 ignores it. Golden bytes
 for a beacon AA:BB:CC:01:02:03 at -72 dBm, interval 0, number 77:
@@ -190,7 +203,7 @@ byte `83`.
 
 ## 6. Hello (collar, broadcast)
 
-`02 06 <flags> <battery %>`: flags bit 0 the collar has an admin key, bit 1 it has fences;
+`02 06 <flags> <battery %>`: flags bit 0 the collar has an admin key it trusts, bit 1 it has fences;
 battery 255 = unknown. Sent on the primary channel, unencrypted beyond the channel key, by a collar
 that has not yet heard from a base it trusts: every minute for 15 minutes after boot, then every
 15 minutes. The base lists the sender as a new collar. Golden bytes: `02 06 01 57`.
@@ -294,7 +307,7 @@ A hello starts a session and ends the one before it; the collar keeps one, in RA
 are fresh random bytes, so a recorded session is worthless later. Within a session the counter
 starts at 1 and must grow with every request; the collar checks the tag first, so a forged
 request cannot use a counter up. An AppStatus repeats its request's counter. Result is 0 done or
-1 not allowed.
+1 not allowed (also when the collar's hardware switch refused a beep or vibrate).
 
 A phone may ask for these actions only: 14 request status, 15 silence the lost beacon, 3 beep,
 2 vibrate, 10 corrections off, 11 corrections on. Anything else, shock included, gets result 1 and
@@ -335,8 +348,9 @@ links a phone to every collar on the base:
 `geocollar://pair?v=2&h=<base id, 8 hex digits>&i=<key id, 8 hex digits>&k=<phone key, base64url without padding>`
 
 then, for each collar on the base, `&n=<node number, 8 hex digits>` followed by any of
-`&p=<the collar's 6-digit Bluetooth PIN>`, `&b=<the collar's Meshtastic short name, which its
-Bluetooth name starts with>`, `&d=<the dog's name>` and `&s=1` for one of the base's simulated
+`&p=<the collar's 6-digit Bluetooth PIN>`, `&b=<the collar's Meshtastic short name: its Bluetooth
+name is <short>_<the last 4 hex digits of its MAC>, or Meshtastic_<those digits> while the short
+name is still those digits>`, `&d=<the dog's name>` and `&s=1` for one of the base's simulated
 collars (the app then shows its demo collar, as there is nothing to connect to). A collar's fields
 follow its `n=`, in order.
 

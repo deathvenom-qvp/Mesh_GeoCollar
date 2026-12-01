@@ -11,13 +11,13 @@ import { Share } from '@capacitor/share';
 
 import { Action, State } from './applink.js';
 import { bleTransport } from './ble.js';
-import { fromBase64Url, randomBytes } from './bytes.js';
+import { fromBase64Url, hex, randomBytes } from './bytes.js';
 import { CollarLink, Link } from './collar.js';
 import { CollarHalf, DEMO_KEY_ID, DEMO_NODE, DemoDog, demoKey } from './demo.js';
 import { FakeNode } from './fakenode.js';
 import { bearingDeg, compass, distanceM, formatAge, formatDistance } from './geo.js';
 import { collarKey, parsePairingCode } from './pairing.js';
-import { BaseApi, enroll, fetchHttp, fromBase, isApiCode, readCode, relayBody } from './phoneapi.js';
+import { BaseApi, enroll, fetchHttp, fromBase, isApiCode, newKeyPair, readCode, relayBody } from './phoneapi.js';
 import { startScanner } from './scanner.js';
 import { loadCollars, loadHomes, saveCollars, saveHomes } from './store.js';
 import { clearLog, describe, flushLog, log, logLines, onLog, setLogSaver } from './log.js';
@@ -73,6 +73,9 @@ const SYNC_MS = 30000;
 const apis = new Map();      // base id -> BaseApi
 const baseState = new Map(); // base id -> { ok: when it last answered, error, busy }
 const relayAt = new Map();   // collar node -> when a report from it may next be passed on
+// Code token (hex) -> this phone's key pair for it: the same code scanned again after the base's
+// answer was lost gets that answer again only with the same key. In memory only.
+const pairs = new Map();
 
 async function nativeHttp(url, body) {
   const r = await CapacitorHttp.request({ url, method: 'POST', headers: { 'Content-Type': 'application/json' }, data: body,
@@ -229,7 +232,9 @@ async function addFromApiCode(text) {
   log('app', `code for base ${code.home}, addresses ${code.urls.join(' ')}`);
   let r;
   try {
-    r = await enroll(code, http);
+    const t = hex(code.token);
+    if (!pairs.has(t)) pairs.set(t, newKeyPair());
+    r = await enroll(code, http, await pairs.get(t));
   } finally {
     $('camMsg').textContent = 'Point the camera at the code on the base station';
   }
@@ -418,7 +423,7 @@ function transportFor(c) {
 }
 
 function openCollar(c) {
-  log('app', `open collar ${c.node}: Bluetooth name "${c.bleName || ''}_${c.node.slice(-4)}", dog "${c.dog || ''}"`
+  log('app', `open collar ${c.node}: Bluetooth short name "${c.bleName || ''}", dog "${c.dog || ''}"`
     + `${c.deviceId ? `, last address ${c.deviceId}` : ''}${c.demo ? ', demo' : c.sim ? ', simulated' : ''}`);
   current = c;
   status = c.last || null;
@@ -479,7 +484,8 @@ function linkMessage(c, state, detail) {
     case Link.PAIRING:
       return c.pin
         ? ["Your phone is asking for the collar's Bluetooth PIN. It is ", el('b', '', `${c.pin.slice(0, 3)} ${c.pin.slice(3)}`), '.']
-        : ["Your phone is asking for the collar's Bluetooth PIN. Enter the code on the collar's screen, or 123456 on a collar without a screen."];
+        : ["Your phone is asking for the collar's Bluetooth PIN. Enter the PIN the base station shows for this collar. "
+          + "If it shows none, it is the code on the collar's screen, or 123456 on a collar without a screen (such as the AIO)."];
     case Link.CONNECTING:
       return ['Found it. Connecting…'];
     case Link.WAITING:
@@ -541,19 +547,22 @@ function render() {
     facts.push(...fact('Status', 'Nothing heard from this collar yet'));
   } else {
     facts.push(...fact('Status', stateText(s)));
-    if (s.state !== State.NO_FENCE && hasPosition(s)) {
+    if (s.state !== State.NO_FENCE && hasPosition(s) && !s.noFix && !s.home) { // the collar's clearance is 0 without a usable fix
       const d = formatDistance(Math.abs(s.clearanceM), imperial);
       facts.push(...fact('Fence', s.clearanceM >= 0 ? `${d} inside the line` : `${d} outside the line`));
     }
     facts.push(...fact('Battery', s.batteryPct === null ? 'Unknown' : `${s.batteryPct}%`));
     let gps;
+    // With no fix, sats is the count of the fix the collar ignored: it uses only fixes with 12 or more.
+    const few = s.sats >= 1 && s.sats < 12 ? ` (${s.sats} satellites, 12 needed)` : '';
     if (hasPosition(s) && s.home) gps = 'Off: hears the home anchor';
-    else if (hasPosition(s) && s.noFix && s.fixAgeS === null) gps = 'No fix right now. The map shows the last position known';
-    else if (!hasPosition(s) || s.fixAgeS === null) gps = 'No GPS fix yet';
-    else if (s.noFix) gps = `No fix right now. Last one ${formatAge(s.fixAgeS + (Date.now() - s.at) / 1000)}`;
+    else if (hasPosition(s) && s.noFix && s.fixAgeS === null) gps = `No fix right now${few}. The map shows the last position known`;
+    else if (!hasPosition(s) || s.fixAgeS === null) gps = `No GPS fix yet${few}`;
+    else if (s.noFix) gps = `No fix right now${few}. Last one ${formatAge(s.fixAgeS + (Date.now() - s.at) / 1000)}`;
     else gps = `Fix ${formatAge(s.fixAgeS + (Date.now() - s.at) / 1000)}, ${s.sats} satellites`;
     facts.push(...fact('GPS', gps));
     if (!s.corrections) facts.push(...fact('Corrections', 'Paused'));
+    if (s.shock) facts.push(...fact('Shock', 'On, set on the base station'));
     if (!live) {
       const from = s.src === 'base' ? (s.via === 'phone' ? `, from the base station (passed on by ${s.viaPhone || 'a phone'})` : ', from the base station')
         : ', over Bluetooth';
@@ -677,7 +686,7 @@ function logHeader() {
     `Platform: ${platform}, ${navigator.userAgent}`,
     `Saved: ${new Date().toString()}`];
   for (const c of collars) {
-    out.push(`Collar: node ${c.node}, Bluetooth name "${c.bleName || ''}_${c.node.slice(-4)}", dog "${c.dog || ''}"`
+    out.push(`Collar: node ${c.node}, Bluetooth short name "${c.bleName || ''}", dog "${c.dog || ''}"`
       + `${c.deviceId ? `, address ${c.deviceId}` : ''}${c.demo ? ', demo' : c.sim ? ', simulated' : ''}`
       + `${c.last ? `, last heard ${new Date(c.last.at).toISOString()}` : ', never heard'}`);
   }
@@ -780,8 +789,12 @@ $('mute').addEventListener('click', () => send(Action.SILENCE_LOST, 0, 0, 'Lost 
 $('beep').addEventListener('click', () => send(Action.BEEP, 0, 1000, 'The collar beeped.'));
 $('vibrate').addEventListener('click', () => send(Action.VIBRATE, 40, 1000, 'The collar vibrated.'));
 $('corrections').addEventListener('click', () => {
-  if (status && !status.corrections) return send(Action.CORRECTIONS_ON, 0, 0, 'Corrections are back on.');
-  if (!confirm(`Pause corrections? ${current.dog || 'The dog'} can then cross the fence line without a beep or vibration, until you resume them.`)) return undefined;
+  const shock = status && status.shock;
+  if (status && !status.corrections) {
+    if (shock && !confirm('Resume corrections? Resuming also turns automatic shocks back on.')) return undefined;
+    return send(Action.CORRECTIONS_ON, 0, 0, 'Corrections are back on.');
+  }
+  if (!confirm(`Pause corrections? ${current.dog || 'The dog'} can then cross the fence line without a beep, vibration${shock ? ' or shock' : ''}, until you resume them.`)) return undefined;
   return send(Action.CORRECTIONS_OFF, 0, 0, 'Corrections are paused.');
 });
 $('openLog').addEventListener('click', openLog);

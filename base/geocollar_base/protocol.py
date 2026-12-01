@@ -94,8 +94,8 @@ class AnchorKind(IntEnum):
 class HomeAnchor:
     """Home mode: while the collar hears this anchor at rssi dBm or stronger (and is not past a line
     or lost), it turns its GPS off, with no GPS fix needed (0.19.14 on). address is the beacon's Bluetooth address,
-    "AA:BB:CC:DD:EE:FF"; unused for the base radio, which the collar knows as the node that
-    sends it fences."""
+    "AA:BB:CC:DD:EE:FF"; for the base radio, which the collar knows as the node that sends it
+    fences, the radio's MAC address (Meshtastic's user.macaddr), or "" when unknown."""
 
     kind: AnchorKind = AnchorKind.NONE
     address: str = ""
@@ -278,7 +278,9 @@ def encode_config(report_s: int, seq: int = 0, anchor: HomeAnchor | None = None,
     if anchor is not None:
         if not MIN_ANCHOR_RSSI <= anchor.rssi <= MAX_ANCHOR_RSSI:
             raise ValueError(f"the anchor's signal threshold must be {MIN_ANCHOR_RSSI}..{MAX_ANCHOR_RSSI} dBm")
-        addr = parse_bt_address(anchor.address) if anchor.kind == AnchorKind.BEACON else bytes(6)
+        # The base radio's MAC, when known: Meshtastic 2.8 ends its Bluetooth name with bytes 4 and 5.
+        addr = parse_bt_address(anchor.address) if anchor.kind == AnchorKind.BEACON or (
+            anchor.kind == AnchorKind.BASE_RADIO and anchor.address) else bytes(6)
         out += bytes([AnchorKind(anchor.kind)]) + addr + struct.pack("<b", anchor.rssi)
         if gps_inside_s is not None:
             out += bytes([gps_inside_s | (GPS_SAME_EVERYWHERE if gps_everywhere else 0)])
@@ -297,7 +299,8 @@ def decode_config_anchor(data: bytes) -> HomeAnchor | None:
     if len(data) < 8 + 8:
         return None
     kind, rssi = data[8], struct.unpack_from("<b", data, 15)[0]
-    return HomeAnchor(AnchorKind(kind), format_bt_address(data[9:15]) if kind == AnchorKind.BEACON else "", rssi)
+    known = kind == AnchorKind.BEACON or (kind == AnchorKind.BASE_RADIO and any(data[9:15]))
+    return HomeAnchor(AnchorKind(kind), format_bt_address(data[9:15]) if known else "", rssi)
 
 
 def decode_config_gps_inside(data: bytes) -> int | None:

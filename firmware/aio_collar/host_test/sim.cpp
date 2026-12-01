@@ -1,4 +1,4 @@
-// Host simulation of the collar's two battery channels: BQ24074 charger + 10 uF + 440k divider + optional battery.
+// Host simulation of the collar's two battery channels: BQ24074 charger + 22 uF + 400k divider + optional battery (v0.9 values).
 #include "configuration.h"
 #include <Arduino.h>
 #include "CollarBattery.h"
@@ -14,12 +14,12 @@ struct Chan {
     double node = 0;        // BAT pin voltage when no battery (capacitor)
     bool ce_high = false;   // charger paused
     double hunt_t = 0;      // phase of the charger's battery-detect cycle
-    double cap = 6e-6;      // 10 uF with DC bias
+    double cap = 10e-6;     // 22 uF 6.3 V 0402, derated for DC bias
 };
 static Chan ch[2];
 static bool usb = false;
 static double tnow = 0; // seconds
-static const double RDIV = 440e3;
+static const double RDIV = 400e3; // 200k + 200k
 
 static double vbat(int i) // present voltage at the BAT pin
 {

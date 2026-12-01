@@ -43,6 +43,10 @@ def test_package_reads_partition_offsets(tmp_path):
     assert pkg.by_subtype(parts, 0, 0x10)["offset"] == 0x10000
     assert pkg.by_subtype(parts, 0, 0x11)["offset"] == 0x340000
     assert pkg.by_subtype(parts, 1, 0x00) == {"type": 1, "subtype": 0, "offset": 0xE000, "size": 0x2000}
+    # The flash the table is laid out for, which the base checks before writing: this table leaves
+    # the last 64 KB of 8 MB unused; the AIO collar's default_16MB.csv ends at 16 MB.
+    assert pkg.flash_size(parts) == 8 << 20
+    assert pkg.flash_size({"coredump": {"offset": 0xFF0000, "size": 0x10000}}) == 16 << 20
 
 
 def make_build(folder: Path, commit: str = "a" * 40, app: bytes = b"APP" * 1000) -> dict:
@@ -105,13 +109,22 @@ def test_fetch_release_downloads_and_checks(tmp_path, monkeypatch):
     assert len(served) == n + 1
 
 
+def fake_esptool(ran, size="8MB", lines=()):
+    """esptool as flash_usb runs it: the chip's flash size for flash_id, then `lines` for the write."""
+    def run(job, cmd, on_line=None, **kw):
+        ran.append(cmd)
+        for line in [f"Detected flash size: {size}"] if "flash_id" in cmd else lines:
+            on_line(line)
+    return run
+
+
 def test_flash_usb_command(tmp_path, monkeypatch):
     store = fw.BuildStore(tmp_path)
     make_build(tmp_path / "in")
     m = store.add(tmp_path / "in", "release")
     ran = []
     monkeypatch.setattr(fw, "serial_ports", lambda exclude="": [{"device": "/dev/ttyACM0"}, {"device": "/dev/ttyUSB0"}])
-    monkeypatch.setattr(fw, "_run", lambda job, cmd, **kw: ran.append(cmd))
+    monkeypatch.setattr(fw, "_run", fake_esptool(ran))
 
     fw.flash_usb(fw.Job("usb", "t"), store, m["id"], "/dev/ttyACM0", "update")
     cmd = ran[-1]
@@ -129,17 +142,15 @@ def test_flash_usb_command(tmp_path, monkeypatch):
 
     # esptool cannot restart an ESP32-S3 that was put into download mode with its buttons. The
     # result says so, and the last step tells the owner to press RST.
-    def stuck(job, cmd, on_line=None, **kw):
-        for line in ("Wrote 3000 bytes at 0x00010000", "Hard resetting via RTS pin...",
-                     "WARNING: ESP32-S3 chip was placed into download mode using GPIO0.",
-                     "esptool.py can not exit the download mode over USB. To run the app, reset the chip manually."):
-            on_line(line)
-
+    stuck = fake_esptool(ran, lines=(
+        "Wrote 3000 bytes at 0x00010000", "Hard resetting via RTS pin...",
+        "WARNING: ESP32-S3 chip was placed into download mode using GPIO0.",
+        "esptool.py can not exit the download mode over USB. To run the app, reset the chip manually."))
     monkeypatch.setattr(fw, "_run", stuck)
     job = fw.Job("usb", "t")
     assert fw.flash_usb(job, store, m["id"], "/dev/ttyACM0", "update")["manual_reset"] is True
     assert "RST" in job.step
-    monkeypatch.setattr(fw, "_run", lambda job, cmd, **kw: ran.append(cmd))
+    monkeypatch.setattr(fw, "_run", fake_esptool(ran))
     job = fw.Job("usb", "t")
     assert "manual_reset" not in fw.flash_usb(job, store, m["id"], "/dev/ttyACM0", "update")
     assert "restarting" in job.step
@@ -148,6 +159,46 @@ def test_flash_usb_command(tmp_path, monkeypatch):
         fw.flash_usb(fw.Job("usb", "t"), store, m["id"], "/dev/ttyUSB0", "update", base_radio="/dev/ttyUSB0")
     with pytest.raises(fw.FirmwareError, match="not a serial port"):
         fw.flash_usb(fw.Job("usb", "t"), store, m["id"], "/dev/nope", "update")
+
+
+def test_flash_usb_writes_only_to_the_board_the_build_is_for(tmp_path, monkeypatch):
+    store = fw.BuildStore(tmp_path)
+    make_build(tmp_path / "in")  # a Heltec Wireless Tracker build from before flash_size: 8 MB
+    m = store.add(tmp_path / "in", "release")
+    monkeypatch.setattr(fw, "serial_ports", lambda exclude="": [{"device": "/dev/ttyACM0"}])
+    ran = []
+    # The AIO collar's RAK3112 has 16 MB: the Heltec image would drive its shock stage with the screen's pins.
+    monkeypatch.setattr(fw, "_run", fake_esptool(ran, "16MB"))
+    with pytest.raises(fw.FirmwareError, match="looks like an AIO collar.*press its RST button"):
+        fw.flash_usb(fw.Job("usb", "t"), store, m["id"], "/dev/ttyACM0", "full")
+    probe, restart = ran[-2:]
+    assert "flash_id" in probe and probe[probe.index("--after") + 1] == "no_reset"  # a board in download mode stays there
+    # Refused, it is not left in the chip's loader: it is restarted into its own firmware.
+    assert "read_mac" in restart and restart[restart.index("--before") + 1] == "no_reset" \
+        and restart[restart.index("--after") + 1] == "hard_reset"
+    assert not any("write_flash" in cmd for cmd in ran)
+
+    # esptool could not tell: nothing is written either. A restart that fails changes nothing.
+    def no_size(job, cmd, **kw):
+        ran.append(cmd)
+        if "read_mac" in cmd:
+            raise fw.FirmwareError("esptool read_mac failed (exit code 2)")
+    monkeypatch.setattr(fw, "_run", no_size)
+    with pytest.raises(fw.FirmwareError, match="could not read the flash size.*press its RST button"):
+        fw.flash_usb(fw.Job("usb", "t"), store, m["id"], "/dev/ttyACM0", "update")
+    assert "read_mac" in ran[-1]
+    assert not any("write_flash" in cmd for cmd in ran)
+
+    # A build that says what it is for: written to that board only.
+    big = make_build(tmp_path / "in2", "b" * 40)
+    (tmp_path / "in2" / "manifest.json").write_text(json.dumps({**big, "board": "aio-collar", "flash_size": 16 << 20}))
+    m2 = store.add(tmp_path / "in2", "local")
+    monkeypatch.setattr(fw, "_run", fake_esptool(ran, "8MB"))
+    with pytest.raises(fw.FirmwareError, match=r"has 8 MB of flash, but this firmware is for aio-collar \(16 MB\)"):
+        fw.flash_usb(fw.Job("usb", "t"), store, m2["id"], "/dev/ttyACM0", "update")
+    monkeypatch.setattr(fw, "_run", fake_esptool(ran, "16MB"))
+    fw.flash_usb(fw.Job("usb", "t"), store, m2["id"], "/dev/ttyACM0", "update")
+    assert "write_flash" in ran[-1]
 
 
 @pytest.fixture
@@ -282,7 +333,7 @@ def test_update_check_only_reports(client, tmp_path, monkeypatch):
 
     u = c.post("/api/firmware/check").json()
     assert u["latest"]["commit"] == "c" * 40 and u["latest"]["subject"] == "Test build" and u["error"] is None
-    assert u["latest"]["built_at"] == "2026-11-14T16:37:00+00:00" and u["latest"]["checked_at"] > 0
+    assert u["latest"]["built_at"] == "2026-11-14T16:37:00+00:00" and u["latest"]["board"] == "heltec-wireless-tracker" and u["latest"]["checked_at"] > 0
     assert [x["name"] for x in u["outdated"]] == ["Biscuit"] and [x["name"] for x in u["unknown"]] == ["Pip"]
     assert sorted(asked) == ["1" * 40, "2" * 40]
     assert store.collar("!00000001")["firmware"]["source"] == "tree2"  # learned, not asked again
@@ -410,7 +461,8 @@ def test_node_id_from_mac_while_flashing(tmp_path, monkeypatch):
     monkeypatch.setattr(fw, "serial_ports", lambda exclude="": [{"device": "/dev/ttyACM0"}])
 
     def fake_run(job, cmd, on_line=None, **kw):
-        for line in ["Chip is ESP32-S3 (QFN56) (revision v0.2)", "MAC: 34:85:18:ab:cd:01", "Wrote 1 bytes"]:
+        for line in ["Chip is ESP32-S3 (QFN56) (revision v0.2)", "MAC: 34:85:18:ab:cd:01", "Detected flash size: 8MB",
+                     "Wrote 1 bytes"]:
             on_line(line)
 
     monkeypatch.setattr(fw, "_run", fake_run)
@@ -658,15 +710,18 @@ def test_setup_collar_sticks_on_a_fresh_meshtastic_28_collar():
     free = FakeMeshtasticDevice(region=1, admin_keys=[b"1" * 32, b"2" * 32, b"3" * 32])
     r = fw.setup_collar(fw.Job("usb", "t"), "/dev/ttyACM0", fake_base(), "", open_iface=free.open, lock=False,
                         boot_wait_s=5, restart_s=0)
-    assert r["checked"] and r["node_id"] == "!ab52a4e5" and r["ble_pin"] is None
+    assert r["checked"] and r["node_id"] == "!ab52a4e5" and 100000 <= r["ble_pin"] <= 999999
+    assert free.saved.bluetooth.mode == fw.FIXED_PIN and free.saved.bluetooth.fixed_pin == r["ble_pin"]
     assert not free.saved.security.is_managed
     assert [bytes(k) for k in free.saved.security.admin_key] == [b"1" * 32, b"2" * 32, b"B" * 32]
 
-    # Bluetooth already on and no lock: no Bluetooth change, so the key goes in the same boot.
+    # Bluetooth already on and no lock: it still gets a PIN of its own (a screen shows Meshtastic's
+    # random one for only a second), so Bluetooth and the key each get a boot.
     on = FakeMeshtasticDevice(region=1, bt=True)
     r = fw.setup_collar(fw.Job("usb", "t"), "/dev/ttyACM0", fake_base(), "", open_iface=on.open, lock=False,
                         boot_wait_s=5, restart_s=0)
-    assert r["checked"] and on.restarts == 1 and [bytes(k) for k in on.saved.security.admin_key] == [b"B" * 32]
+    assert r["checked"] and on.restarts == 2 and [bytes(k) for k in on.saved.security.admin_key] == [b"B" * 32]
+    assert on.saved.bluetooth.fixed_pin == r["ble_pin"] and on.ignored == []
 
 
 def test_setup_writes_the_lock_again_if_it_did_not_stick():

@@ -158,9 +158,13 @@ def test_config_home_anchor_matches_the_firmware():
     assert p.decode_config(data) == 0 and p.decode_config_seq(data) == 77
     assert p.decode_config_anchor(data) == p.HomeAnchor(p.AnchorKind.BEACON, "AA:BB:CC:01:02:03", -72)
     assert p.decode_config_anchor(p.encode_config(300, 77)) is None
-    # The base radio needs no address: the collar knows it as the node that sends its fences.
-    base = p.encode_config(600, 78, p.HomeAnchor(p.AnchorKind.BASE_RADIO, "ignored", -85))
-    assert base[8:].hex() == "02" "000000000000" "ab"
+    # The base radio is the node that sends the fences, with its MAC address when the base knows it:
+    # Meshtastic 2.8 ends the radio's Bluetooth name with bytes 4 and 5. Zeros when unknown.
+    base = p.encode_config(600, 78, p.HomeAnchor(p.AnchorKind.BASE_RADIO, "34:85:18:ab:cd:01", -85))
+    assert base[8:].hex() == "02" "348518abcd01" "ab"
+    assert p.decode_config_anchor(base) == p.HomeAnchor(p.AnchorKind.BASE_RADIO, "34:85:18:AB:CD:01", -85)
+    base = p.encode_config(600, 78, p.HomeAnchor(p.AnchorKind.BASE_RADIO, "", -85))
+    assert base[8:].hex() == "02" "000000000000" "ab" and p.decode_config_anchor(base).address == ""
     off = p.decode_config_anchor(p.encode_config(0, 79, p.HomeAnchor()))
     assert off.kind == p.AnchorKind.NONE
     with pytest.raises(ValueError):

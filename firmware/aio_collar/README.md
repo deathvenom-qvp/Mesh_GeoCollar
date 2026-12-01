@@ -8,9 +8,10 @@ J11 female on the hat, so it only fits one way). One or two batteries (battery 2
 Section 3 covers the battery handling, section 4 the button, section 5 the status LED. Nothing here has run on
 hardware yet.
 
-These files add the collar board to the Meshtastic firmware (https://github.com/meshtastic/firmware) and add a
-small module that gives the ESP32-S3 OpenShock-style Shock / Vibrate / Sound / Stop control, so the board needs
-only one microcontroller.
+These files add the collar board to the Meshtastic firmware (https://github.com/meshtastic/firmware), together
+with the same GeoCollar module the Heltec collar runs (fences, lost mode, the base station and the phone app).
+A small driver here plays GeoCollar's beeps, vibrations and shocks on the hat's own buzzer, motor and shock
+stage, so the board needs only one microcontroller.
 
 ## 1. Build and flash
 
@@ -22,15 +23,18 @@ firmware/build.sh aio-collar-oled     # debug build with the SSD1306 on header J
 ```
 
 The script checks out Meshtastic (the newest release of the series in `firmware/MESHTASTIC_VERSION`), copies
-`variants/esp32s3/aio_collar/` into its `variants/esp32s3/` and `src/modules/` into
-`src/modules/optional/AioCollar/`, adds one battery hook to Meshtastic's `src/Power.cpp` (section 3), and builds.
+`variants/esp32s3/aio_collar/` into its `variants/esp32s3/`, `src/modules/` into
+`src/modules/optional/AioCollar/` and `firmware/GeoCollar/` into `src/modules/optional/GeoCollar/`, adds one battery hook to Meshtastic's `src/Power.cpp` (section 3), and builds.
 Meshtastic 2.8 and later pick up a module in `src/modules/optional/` by themselves (it calls `setupAioCollar()`
 from `AioCollar.h`); the battery hook is the only change to a Meshtastic file, and the script puts `Power.cpp` back
 before every build. The images end up in `firmware/.meshtastic/.pio/build/aio-collar/`: `firmware-*.factory.bin` is
 the whole flash for a new board (write it at 0x0), `firmware-*.bin` the app alone, for updates.
 
-GitHub builds the same firmware on every push and pull request (CI job "Firmware build (AIO collar)"); the two
-images are attached to each run as the artifact `aio-collar-firmware`.
+GitHub builds the same firmware on every pull request and every push to main (CI job "Firmware build (AIO
+collar)"); the two images are attached to each run as the artifact `aio-collar-firmware`. The base station's
+Flash button is for Heltec Wireless Trackers only (it refuses a 16 MB board like this one), so flash an AIO
+collar by hand from these images, then add it on the base and use **Set up only** there like any collar: that gives it
+the base's admin key, the channels and a Bluetooth PIN.
 
 To flash from the checkout: `cd firmware/.meshtastic && pio run -e aio-collar -t upload`.
 The board uses the ESP32-S3 native USB port. If the port does not appear, hold the BOOT button
@@ -52,59 +56,74 @@ Charging: GPIO12 (low = either charger is charging; the same line as the red LED
 Hat lines: buzzer GPIO40, vibration motor GPIO39, shock ARM GPIO38, shock PULSE GPIO41, shock sense GPIO10.
 GPIO9 (the v0.10 spare hat line) is not connected in v0.11.
 
-In the app, set External Notification: "Output vibra" = GPIO 39, "Output buzzer" = GPIO 40 with
-"Use PWM buzzer" on, so message alerts can beep or buzz.
+## 2. Corrections: GeoCollar on the hat's outputs
 
-## 2. The collar module (OpenShock-style control)
+GeoCollar decides everything as on the Heltec collar: the fences and their bands, the two GPS readings at
+least 1 s apart before any correction, fixes from fewer than 12 satellites ignored, no corrections once the dog
+is past the line, lost mode, the base station's commands (only from the base's admin key, over PKI) and the
+phone app (beep and vibrate only). docs/protocol.md has the details. The driver in `src/modules/CollarModule.*`
+only plays what GeoCollar asks for; the collar takes no commands of its own from the mesh.
 
-The build in section 1 already includes it. Put the node numbers that may control the collar (the base station
-or your handheld) in the build flags, either in `variants/esp32s3/aio_collar/platformio.ini` or for one build:
+How GeoCollar's levels (0 to 99, shock capped at 30 by the base) come out on this board. Not yet tuned on
+hardware:
 
-```
-PLATFORMIO_BUILD_FLAGS="-D 'COLLAR_ALLOWED_NODES={0xdeadbeef}'" firmware/build.sh aio-collar
-```
-
-With no allowed nodes nobody can control the collar, and the status LED never sees a base station.
-Optional limits: `-D COLLAR_MAX_INTENSITY=60`, `-D COLLAR_SHOCK_BUDGET_MS=5000`, `-D COLLAR_WARN_BEFORE_SHOCK=1`.
-
-### Commands
-
-Send a direct message to the collar node from an allowed node:
-
-| Message | Meaning |
+| GeoCollar | AIO hat |
 |---|---|
-| `!shock 30 1000` | static stimulation, intensity 30 of 100, 1000 ms |
-| `!vibrate 60 2000` | vibration motor, 60 %, 2 s |
-| `!sound 80 500` | beeper, 0.5 s |
-| `!stop` | stop everything (accepted from any node) |
-| `!battery` | one-line battery report, for example `collar: 2 batteries 3980/3950 mV, 78%` |
+| Beep | buzzer at full volume (2.7 kHz, 50 % duty); a CaiXianLin beep has no level |
+| Vibrate, level N | motor PWM at N % |
+| Shock, level N | warning tone 0.5 s, arm, then pulses at 5 + 0.75 x N per second (level 30: about 27 per second) |
 
-The same text, or an OpenShock control object such as
-`{"type":"Shock","intensity":30,"duration":1000}`, can be sent on the PRIVATE_APP port (256), for
-example from a script that bridges OpenShock API controls into the mesh with the Meshtastic Python
-library. Intensity uses the OpenShock 0-100 scale and duration is clamped to 300-30000 ms.
+Duration: 300 ms to 3 s (GeoCollar's own cap). If the stage refuses a shock (USB power present, its own time
+budget used up, or a latched fault) or cannot give it (the stage does not arm, or USB comes in during the warning
+tone), the collar vibrates at full strength instead, so the dog still gets a correction.
 
-### Why not run the OpenShock firmware itself
+The buzzer is shared with Meshtastic's own start, shutdown and button beeps: both go through Arduino's tone()
+(Meshtastic keeps the pin between its beeps, and a beep here hands it back afterwards).
 
-OpenShock is a complete ESP32 firmware that drives commercial collars through a 433 MHz transmitter.
-It cannot run at the same time as Meshtastic on one ESP32 (each is a whole firmware with its own
-radio, Wi-Fi and storage stack), and this board has no 433 MHz radio. So the collar uses
-OpenShock's control model (types, 0-100 intensity, duration limits, stop) inside Meshtastic, and
-drives its own beeper, vibration motor and shock stage directly.
+There is no hardware "corrections off" switch on this board (the Heltec collar's GPIO7 is this board's LoRa chip
+select, and v0.11 has no spare line). To take the shock stage out of play, unplug the hat.
 
-### Safety behaviour built into the module
+Optional limits in the build flags: `-D COLLAR_MAX_INTENSITY=60` (caps every level), `-D COLLAR_SHOCK_BUDGET_MS=5000`,
+`-D COLLAR_WARN_BEFORE_SHOCK=0` (no tone before a shock).
 
-* Shock only on a direct message from an allowed node; channel broadcasts are ignored.
-* Optional warning tone before every shock (on by default).
-* Per-command cap of 30 s and a rolling budget (default 10 s of shock per 60 s).
+GeoCollar's phone link, lost beacon and home anchor use Bluetooth: the RAK3112's Wi-Fi/BLE MHF4 socket needs its
+2.4 GHz antenna fitted, or the phone only connects from very close and the lost beacon is barely heard.
+
+### Safety behaviour built into the driver
+
+* Warning tone before every shock (on by default).
+* Every action is clamped to the intensity cap and to 300 ms - 30 s, and a level-0 shock is refused (the pulse
+  rate never reaches zero, so it would still shock). GeoCollar's own cap is 3 s.
+* A budget of shock time: up to 10 s at once, refilling at 10 s a minute (so at most about 20 s in any minute).
+  GeoCollar's own limits (shocks per breach and per hour) are far tighter; this is the backstop.
 * Refuses to shock while USB power is present (the PCB also disarms in hardware).
-* Arming is checked on the sense input before pulses start, and disarming is checked after stop;
-  a fault latches until reboot.
-* An independent esp_timer deadline stops all outputs even if the module thread is late.
+* Arming is checked on the sense input before pulses start, and 500 ms after a shock stops the stage must
+  have let go; a fault latches until reboot.
+* An independent esp_timer deadline stops all outputs, from the start of the warning tone, even if the
+  module thread is late or hangs. It runs on the other core, so it only takes the pins off LEDC in the GPIO
+  matrix and drives them low; a thread that wakes up that late does not arm the stage, and vibrates instead.
 
-The hardware limits stay in force whatever the firmware does: the stage only arms while GPIO38
-toggles, each pulse is limited to about 28 us by a one-shot (v0.5 values), and a 110 ohm feed
-resistor limits the average energy.
+The hardware limits stay in force whatever the firmware does: each pulse is limited to about 28 us by a one-shot
+(v0.5 values), and a 117.5 ohm feed (4 x 470R, v0.9) limits the average energy. The stage only arms while GPIO38
+toggles; the square wave comes from the LEDC peripheral, which keeps running if the firmware hangs without
+resetting, so then the esp_timer deadline is what stops it. On a reset it stops at once.
+
+### Check on the bench (none of this has run on the board)
+
+* Beep and vibrate from the base page, and a shock through the base's API (`POST /api/collars/<id>/command` with
+  action `shock`: it needs shock turned on and the dog located inside a fence), with a resistor load in place of
+  the electrodes; measure the output at a few levels and tune the table above.
+* The first correction beep after a start should be at the buzzer's 2.7 kHz pitch and loud (not at the low
+  pitch of Meshtastic's start tune), and Meshtastic's shutdown tones should still play after a correction (at
+  their own low notes).
+* Satellites per fix: the L76K uses GPS, GLONASS and BeiDou on one band, so it may fall below GeoCollar's 12 more
+  often than the Heltec's UC6580. The base's log shows ignored fixes and their satellite count.
+* With Meshtastic's GPS powered off (GeoCollar does that between fixes and at home), GPIO43 (UART TX) idles high
+  into the unpowered L76K's RXD through R20 (1k): up to about 2.5 mA. Measure it; a 10k R20 would end it in
+  hardware. In deep sleep the firmware lets go of GPIO43.
+* A board first started with `aio-collar-oled` gets Meshtastic's random Bluetooth PIN (it has a screen), and the
+  production build has no screen to show it. Use **Set up only** on the base, which sets a fixed PIN, or write
+  `firmware-*.factory.bin` again.
 
 ## 3. One or two batteries (v0.5 and later boards)
 
@@ -121,7 +140,7 @@ BQ24074 charger, and each charger feeds the shared supply rail through an ideal 
   minute so that a battery whose protection circuit has opened can recover.
 * **Unified state:** Meshtastic gets one voltage, the capacity-weighted mean of the batteries that
   are present, and derives one percentage from it as usual. With one battery it is simply that
-  battery. The `!battery` command and the log show the individual voltages.
+  battery. The serial log shows the individual voltages.
 
 **How Meshtastic gets the battery level.** Battery 1 (GPIO1), battery 2 (GPIO2) and the shock-stage sense
 input (GPIO10) are all on the ESP32-S3's ADC1. Meshtastic 2.8 reads a board's battery pin through its own ESP-IDF
@@ -148,8 +167,8 @@ If the two batteries have different capacities, set the weights in the build fla
 
 Things to check on the bench, because none of this has run on the board:
 
-1. Battery 1 only, battery 2 only, both, and none, each off USB and on USB: `!battery` (or the
-   serial log) should show the right count within about 5 seconds of a change.
+1. Battery 1 only, battery 2 only, both, and none, each off USB and on USB: the serial log should show the
+   right count within about 5 seconds of a change.
 2. Pull and re-plug battery 2 while on USB.
 3. The 2.5 V "present" threshold and the 150 mV sag limit (`CollarBattery.h`) against real readings.
    The test relies on the BQ24074 letting its BAT pin fall when ~CE is high and nothing is
@@ -186,8 +205,8 @@ shock stage cannot arm without the GPIO38 square wave). If your Meshtastic versi
 
 Other presses, as Meshtastic handles them on a board without a screen (check against the version you
 build; the button handling has changed between releases): two presses send the position, three presses
-turn the GPS on or off. Because the dog can press the button too, turn the triple press off in the app:
-Settings, Device, "Disable triple-click".
+turn the GPS off. Meshtastic 2.8 ignores its "Disable triple-click" setting, and the dog can press the
+button too, so GeoCollar turns the GPS straight back on (within a second, with Meshtastic's GPS beep).
 
 Mechanical advice: the switch stem ends at the board edge (0.25 mm proud of it), behind the front of
 the USB-C socket (check the v0.11 3D model for the exact offset), so the side wall needs a short plunger or a moulded
@@ -213,16 +232,17 @@ One RGBW LED (XL-5050RGBW, common anode) shows everything. The scheme agreed for
 | Power on | White | one 1 s flash |
 | Charging | Amber | steady |
 | Full, USB still in | Green | steady |
+| USB in, no battery found | Red | short blink every 5 s |
 | Low battery (under 15 %) | Red | short blink every 5 s |
 | Linked to the base station | Blue | short blink every 10 s |
-| No base station heard for 10 min | Purple | double blink every 10 s |
-| Command received from the base | Cyan | one quick flash |
+| Base station out of reach for 10 min | Purple | double blink every 10 s |
+| Command received from the base or the phone app | Cyan | one quick flash |
 | Button press | Green, yellow or red | battery level for 2 s |
 
 * Blinks are 50 ms, the command flash 150 ms, all at low brightness. On a button press the battery level is
   green from 50 %, yellow from 15 % and red below that.
-* The base station is any node in `COLLAR_ALLOWED_NODES`; any packet heard from one of them counts. Until one
-  is heard the LED stays dark between other signs, and after 10 minutes without one it shows purple.
+* Linked means GeoCollar has the base station that adopted it in reach: the base answers the collar's reports
+  (see `BaseLink` in GeoCollar). A collar no base has adopted yet shows purple 10 minutes after it starts.
 * The command flash and the button's battery level show in the gaps of the blink patterns. On USB the steady
   charging colours stay on, so they do not show there.
 * The power-on flash starts when the collar module starts, a few seconds after power is applied.
@@ -231,7 +251,8 @@ One RGBW LED (XL-5050RGBW, common anode) shows everything. The scheme agreed for
   battery, purple and the button's yellow and red) by pulling GPIO12 low as an open-drain output, only when not
   on USB, and reads the charge state from GPIO12 while it lets go of it. Because of that, GPIO12 is not given to
   Meshtastic as its charge pin (`EXT_CHRG_DETECT`): Meshtastic would read a red blink as charging, and so as USB
-  power. Meshtastic counts "USB and a battery" as charging; the LED and the `!battery` reply use the real state.
+  power. Meshtastic counts "USB and a battery" as charging; the LED uses the real state. With no battery on USB
+  the firmware lights red for its blink too: nothing is charging then.
 * Green, blue and white are dimmed with PWM at 10 kHz. The levels are `COLLAR_LED_LEVEL_*` in
   `CollarLedPattern.h`: check amber, yellow and purple on the first board and adjust, because the green die is
   much brighter than the red one at the same current.

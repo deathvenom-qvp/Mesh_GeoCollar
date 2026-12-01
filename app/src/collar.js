@@ -213,7 +213,7 @@ export class CollarLink {
       });
       st.at = this.now();
       this.onStatus(st);
-      if (st.result === Result.NOT_ALLOWED) throw new LinkError('The collar does not let phones do that.', 'notallowed');
+      if (st.result === Result.NOT_ALLOWED) throw new LinkError('The collar did not do that: phones are not allowed to, or its hardware switch has corrections off.', 'notallowed');
       return st;
     } catch (e) {
       // The collar restarted, or another phone took its one session: say hello again, once.

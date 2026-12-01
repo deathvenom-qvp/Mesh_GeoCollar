@@ -157,6 +157,7 @@ class FenceEngine:
     _shocks_this_breach: int = 0
     _shock_times: deque = field(default_factory=lambda: deque(maxlen=16))
     _quiet: bool = False  # went past the line: no corrections until clear of every band
+    _located: bool = False  # a good fix has placed the dog since the fences were set or lost mode was cleared
     # The second look (firmware: FenceEngine::secondLook).
     _agreed: int = 0  # CLEAR: the most severe band that two readings a second apart agree on
     _verifying: bool = False  # a reading has the dog in a more severe band than _agreed
@@ -175,7 +176,7 @@ class FenceEngine:
             self._quiet = True
             return
         self._outside = self._shocks_this_breach = 0
-        self._quiet = False
+        self._quiet = self._located = False
         self.state = protocol.CollarState.INSIDE if self.zones else protocol.CollarState.NO_FENCE
 
     def force_lost(self) -> None:
@@ -187,7 +188,7 @@ class FenceEngine:
         if self.state == protocol.CollarState.LOST:
             self.state = protocol.CollarState.INSIDE if self.zones else protocol.CollarState.NO_FENCE
         self._outside = self._rearm = self._shocks_this_breach = 0
-        self._quiet = False
+        self._quiet = self._located = False
         self._reset_second_look()
 
     def _reset_second_look(self) -> None:
@@ -243,6 +244,7 @@ class FenceEngine:
             c = min(c, zd)
             band = max(band, band_for(z, zd))
         d.clearance_m = c
+        self._located = True
         s = self.settings
 
         # Lost: never correct; wait for the dog to come all the way back in.
@@ -289,6 +291,18 @@ class FenceEngine:
         elif self._agreed == DANGER:
             self._correct_hard(d, now)
         return d
+
+    def manual_shock(self, level: int, now: float, at_home: bool = False) -> int:
+        """A shock from the base (FenceEngine::manualShock): the level it plays at, or 0 when refused.
+        It counts against the same limits as the fence's own shocks."""
+        S = protocol.CollarState
+        if not level or not self.settings.corrections_enabled or self.state not in (S.INSIDE, S.WARNING):
+            return 0
+        if not self._located and not at_home:
+            return 0  # inside only by default, e.g. after a restart while the dog was out
+        d = Decision()
+        self._correct_hard(d, now)
+        return min(level, self.settings.max_shock_level) if d.correction == "shock" else 0
 
     def _correct_hard(self, d: Decision, now: float) -> None:
         s = self.settings
@@ -502,10 +516,11 @@ class SimCollar:
         elif action == A.VIBRATE:
             self._event("vibrate", f"manual vibrate {intensity}")
         elif action == A.SHOCK:
-            if s.shock_enabled:
-                self._event("shock", f"manual shock {min(intensity, s.max_shock_level)}")
+            level = self.engine.manual_shock(intensity, time.time(), self.home)
+            if level:
+                self._event("shock", f"manual shock {level}")
             else:
-                self._event("info", "manual shock ignored: shock is disabled")
+                self._event("info", "manual shock refused: shock or corrections off, the dog not known to be inside, or a limit reached")
         elif action == A.CORRECTIONS_OFF:
             s.corrections_enabled = False
         elif action == A.CORRECTIONS_ON:

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds Meshtastic firmware with the GeoCollar module for the Heltec Wireless Tracker, or the firmware for the
-# AIO collar board (env aio-collar or aio-collar-oled).
+# Builds Meshtastic firmware with the GeoCollar module for the Heltec Wireless Tracker, or for the AIO collar
+# board (env aio-collar or aio-collar-oled).
 #
 # Meshtastic (https://github.com/meshtastic/firmware, GPL-3.0) is checked out at the newest
 # patch release of the series in MESHTASTIC_VERSION (e.g. 2.8 -> v2.8.2.d5f1619), and GeoCollar is dropped into src/modules/optional/, which Meshtastic's
-# own build picks up automatically. For the AIO collar, its board variant goes into variants/esp32s3/aio_collar/
-# and its collar module into src/modules/optional/AioCollar/ instead (GeoCollar is left out: it would drive
-# GPIO5, which is the LoRa clock on that board). The Heltec build modifies no Meshtastic source file. The AIO build
+# own build picks up automatically. For the AIO collar, its board variant also goes into variants/esp32s3/aio_collar/
+# and its output driver into src/modules/optional/AioCollar/: GeoCollar's corrections go to the board's own buzzer,
+# motor and shock stage there instead of a collar's data line. The Heltec build modifies no Meshtastic source file. The AIO build
 # adds one small hook to src/Power.cpp, so Meshtastic's battery level comes from the collar's own battery code
 # (aio_collar/add_power_hook.py says why); every build puts Power.cpp back first.
 #
@@ -55,18 +55,19 @@ fi
 # The checkout is shared between boards, so clear out what an earlier build of the other board left behind.
 mkdir -p "$mt/src/modules/optional"
 rm -rf "$mt/src/modules/optional/GeoCollar" "$mt/src/modules/optional/AioCollar" "$mt/variants/esp32s3/aio_collar"
+cp -r "$here/GeoCollar" "$mt/src/modules/optional/GeoCollar"
 case "$env_name" in
   aio-collar*)
     cp -r "$here/aio_collar/variants/esp32s3/aio_collar" "$mt/variants/esp32s3/aio_collar"
     cp -r "$here/aio_collar/src/modules" "$mt/src/modules/optional/AioCollar"
     python3 "$here/aio_collar/add_power_hook.py" "$mt" # Meshtastic's battery level comes from CollarBattery
     ;;
-  *)
-    cp -r "$here/GeoCollar" "$mt/src/modules/optional/GeoCollar"
-    ;;
 esac
 
 cd "$mt"
+# Each Meshtastic version names its images after itself, so an older build's would stay next to the new one and
+# package.py could pick it.
+rm -f ".pio/build/$env_name"/firmware-*
 pio run -e "$env_name"
 
 echo

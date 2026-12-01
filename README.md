@@ -78,7 +78,7 @@ Inside the fences the base makes no difference: the collar enforces them on its 
 | `firmware/GeoCollar/` | The Meshtastic module (C++). Fence engine, CaiXianLin frame builder, wire protocol, Meshtastic glue. |
 | `firmware/build.sh` | Checks out the latest Meshtastic patch release of the series in `firmware/MESHTASTIC_VERSION`, drops the module into `src/modules/optional/`, builds. |
 | `firmware/test/` | PC tests for everything that does not need hardware (`make -C firmware/test`). |
-| `firmware/aio_collar/` | Firmware for the AIO collar board (v0.11: RAK3112 base board, plus a hat with the GPS, shock stage, motor and buzzer): Meshtastic board variant, collar control module, status LED and PC tests. Built with `firmware/build.sh aio-collar`. See [firmware/aio_collar/README.md](firmware/aio_collar/README.md). |
+| `firmware/aio_collar/` | The AIO collar board (v0.11: RAK3112 base board, plus a hat with the GPS, shock stage, motor and buzzer): Meshtastic board variant, the driver that plays GeoCollar's corrections on the hat, status LED and PC tests. Built with `firmware/build.sh aio-collar`, which includes GeoCollar. See [firmware/aio_collar/README.md](firmware/aio_collar/README.md). |
 | `base/` | Base station app (Python, FastAPI, Leaflet map), Dockerfile, and Home Assistant app manifest. |
 | `app/` | Phone app for Android and iOS ([Capacitor](https://capacitorjs.com), plain JavaScript, Leaflet map). See [app/README.md](app/README.md). |
 | `docs/protocol.md` | Message format between collars and base, and between a collar and the phone app. |
@@ -104,9 +104,12 @@ are in `firmware/GeoCollar/GeoCollarConfig.h`. CI builds the firmware on every p
 attaches the images. Each build of main is also published as the `firmware-latest` release
 (packaged by `firmware/package.py`), which the base app downloads and flashes to collars over USB
 from its **Collar firmware** panel. See [base/DOCS.md](base/DOCS.md#updating-collar-firmware).
-The AIO collar build is also run on every push and pull request, and its images are attached to the run as
-`aio-collar-firmware`; it is not published to `firmware-latest`. Unlike GeoCollar, the AIO build adds one small
-battery hook to Meshtastic's `src/Power.cpp` (section 3 of [firmware/aio_collar/README.md](firmware/aio_collar/README.md) says why).
+The AIO collar build (GeoCollar plus the board's own driver) is also run on every pull request and every push to
+main, and its images are attached to the run as `aio-collar-firmware`; it is not published to `firmware-latest`,
+and the base's Flash button refuses to write the Heltec image to it. Flash an AIO collar by hand, then add it and
+use **Set up only** on the base like any collar. Unlike the Heltec build, the AIO build adds one small battery hook to
+Meshtastic's `src/Power.cpp`, the one exception to "no Meshtastic file is modified" (section 3 of
+[firmware/aio_collar/README.md](firmware/aio_collar/README.md) says why).
 
 ## Run the base station
 
@@ -179,12 +182,18 @@ any hardware.
   When enabled it is capped in level, count per breach and count per hour, and never fires on a poor GPS fix or in lost mode.
 - Corrections stop as soon as the dog is confirmed outside: correcting a dog that is trying to come
   home teaches the wrong thing.
-- Fit a hardware disable switch (GPIO 7 to ground) and test with the electrodes removed.
+- Heltec Wireless Tracker: fit a hardware disable switch (GPIO 7 to ground). The AIO collar has no
+  spare pin for one: unplug its hat to take the shock stage out. Either way, test with the electrodes
+  removed.
 - Electronic shock collars are banned or restricted in some places. Check local law; beep and
   vibrate alone may be enough.
 
 ## What is not done yet
 
+- The AIO collar board runs GeoCollar too, with its corrections on the hat's own buzzer, motor and
+  shock stage. None of that has run on the board: the levels, the shock stage and the satellite count
+  of its L76K GPS need bench testing (section 2 of [firmware/aio_collar/README.md](firmware/aio_collar/README.md)).
+  The base cannot flash or update AIO collars yet; flash them by hand.
 - Not yet run on hardware: the data-line tap, the RMT timing and pairing need bench testing. The
   first collar opened (an H-880B RX V1.4 receiver) is not yet confirmed to speak CaiXianLin: a
   capture of its remote (`GEOCOLLAR_SNIFF_PIN`, see [docs/hardware.md](docs/hardware.md#capturing-the-remote))
@@ -206,8 +215,8 @@ any hardware.
   [app/README.md](app/README.md#what-is-tested-and-what-is-not).
 - The Android app is a debug build to install by hand, and the iOS app has to be built and signed
   with your own Apple developer account. Neither is in an app store.
-- Home Assistant entities (device trackers, breach notifications) are not wired up yet; the app
-  has its own map for now. The official Meshtastic Home Assistant integration can show nodes
+- Home Assistant entities (device trackers) are not wired up yet; the app has its own map for now.
+  The base sends a Home Assistant notification when a dog becomes lost. The official Meshtastic Home Assistant integration can show nodes
   meanwhile.
 - No authentication on the base app's web page: run it on a trusted network or behind Home
   Assistant ingress.
@@ -225,7 +234,8 @@ git submodule update --init --checkout --depth 1 reference/meshtastic-firmware r
 
 - **[Meshtastic firmware](https://github.com/meshtastic/firmware)** (GPL-3.0), by the Meshtastic
   project and its contributors. The collar firmware *is* Meshtastic: GeoCollar is an optional
-  module built into an unmodified Meshtastic release, which provides the LoRa mesh, GPS,
+  module built into an unmodified Meshtastic release (the AIO collar build adds one battery hook to
+  its `src/Power.cpp`), which provides the LoRa mesh, GPS,
   encryption, remote admin and firmware updates. The base app uses the
   [Meshtastic Python library](https://github.com/meshtastic/python). Meshtastic® is a registered
   trademark of Meshtastic LLC; this project is not affiliated with or endorsed by it.

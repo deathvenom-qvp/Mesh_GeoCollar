@@ -84,6 +84,19 @@ int main()
     usb.button = true;
     usb.buttonMs = START + 2000;
     expect("USB, full, low battery + command + button: still green", at(usb, START + 2010), LedColour::Green);
+    {
+        LedInputs none = base;
+        none.usb = true;
+        none.batteryPercent = -1; // no battery found: the charger idles, which must not read as "full"
+        const uint32_t period = START + 4 * COLLAR_LED_LOW_PERIOD_MS;
+        expect("USB, no battery: red blink", at(none, period), LedColour::Red);
+        expect("USB, no battery: dark between blinks", at(none, period + COLLAR_LED_BLINK_MS), LedColour::Off);
+        bool honest;
+        uint32_t lit = walk(none, period, period + COLLAR_LED_LOW_PERIOD_MS, LedColour::Red, honest);
+        check("USB, no battery: one 50 ms blink per 5 s, hold times honest", lit == COLLAR_LED_BLINK_MS && honest);
+        none.charging = true;
+        expect("USB, no battery but charging (just plugged in): amber", at(none, period), LedColour::Amber);
+    }
 
     // ---------------------------------------------------------------- base station linked: blue every 10 s
     LedInputs linked = base;

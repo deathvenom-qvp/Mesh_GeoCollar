@@ -104,8 +104,9 @@ int32_t CollarLed::runOnce()
 
     LedFrame frame = collarLedFrame(in);
     // Off USB the chargers are idle and red is ours to switch. On USB they own it (amber's red is the charger's
-    // own light), except during a battery test, when we hold red on so amber does not flick to green.
-    show(frame.colour, !in.usb || (testing && in.charging));
+    // own light), except during a battery test, when we hold red on so amber does not flick to green, and for the
+    // red blink with no battery (only then: holding red would stop the ~CHG line being read, so amber would stick).
+    show(frame.colour, !in.usb || (testing && in.charging) || (in.batteryPercent < 0 && frame.colour == LedColour::Red));
 
     uint32_t wait = frame.holdMs < COLLAR_LED_POLL_MS ? frame.holdMs : COLLAR_LED_POLL_MS;
     if (in.usb && !readable && wait > 50)

@@ -104,6 +104,35 @@ def test_danger_band_inside_the_line_shocks():
     assert not {"shock", "vibrate", "beep"} & {e["kind"] for e in sim.events}
 
 
+def test_manual_shock_matches_firmware():
+    # As collar firmware 0.20.0 (FenceEngine::manualShock): only with shock and corrections on, to a
+    # dog a fix has placed inside since the fences came, and held to the fence's own shock limits.
+    sim = walker()
+    sim.update({"shock_enabled": True})
+
+    def shock(level=40):
+        sim.command(protocol.CommandAction.SHOCK, level)
+        return sim.events[0]["text"]
+    assert shock().startswith("manual shock refused")  # no fix since the fences came
+    sim.step(1.0, now=5000)
+    assert shock() == "manual shock 30"  # at most the collar's highest level
+    assert shock(5) == "manual shock 5"
+    assert shock(5).startswith("manual shock refused")  # two in one breach
+    assert shock(0).startswith("manual shock refused")
+    for action in (protocol.CommandAction.SHOCK_OFF, protocol.CommandAction.CORRECTIONS_OFF):
+        sim = walker()
+        sim.update({"shock_enabled": True})
+        sim.step(1.0, now=5000)
+        sim.command(action)
+        assert shock().startswith("manual shock refused"), action
+    sim = walker()
+    sim.update({"shock_enabled": True})
+    sim.step(1.0, now=5000)
+    sim.command(protocol.CommandAction.FORCE_LOST)
+    assert shock().startswith("manual shock refused") and sim.engine.state == S.LOST
+    assert "shock" not in {e["kind"] for e in sim.events}
+
+
 def test_second_look_matches_firmware():
     # Same cases as firmware/test/test_main.cpp testSecondLook().
     zone = protocol.Zone(YARD.kind, 3, 4, 6, YARD.vertices)  # shock 0-3 m, vibrate 3-7 m, beep 7-13 m

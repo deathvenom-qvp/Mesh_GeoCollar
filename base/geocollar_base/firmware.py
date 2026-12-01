@@ -511,11 +511,61 @@ def node_id_from_mac(mac: str) -> str | None:
     return "!" + "".join(parts[2:]).lower()
 
 
+HELTEC_FLASH = 8 << 20  # the Heltec Wireless Tracker's ESP32-S3FN8; builds before flash_size was kept are all for it
+AIO_FLASH = 16 << 20  # the AIO collar's RAK3112
+AIO_REFUSED = ("This looks like an AIO collar (16 MB flash). The base only has Heltec Wireless Tracker firmware: "
+               "flash AIO collars by hand (see firmware/aio_collar/README.md), then use Set up here.")
+
+
+def chip_flash_size(job: Job, mcu: str, port: str) -> int | None:
+    """The flash size of the chip on the port in bytes, as esptool reads it, or None if it can't tell.
+    --after no_reset: a board put into download mode with its buttons stays there for the write."""
+    found: list[int] = []
+
+    def on_line(line: str) -> None:
+        job.log(line)
+        size = re.search(r"Detected flash size:\s*(\d+)\s*([KM])B", line)
+        if size:
+            found.append(int(size.group(1)) << (20 if size.group(2) == "M" else 10))
+
+    _run(job, [sys.executable, "-m", "esptool", "--chip", mcu, "--port", port, "--before", "default_reset",
+               "--after", "no_reset", "flash_id"], on_line=on_line)
+    return found[-1] if found else None
+
+
+def check_board(job: Job, m: dict, port: str) -> None:
+    """Refuse to write a build onto a board it is not for. Boards are told apart by their flash: an
+    image for the Heltec Wireless Tracker drives the AIO collar's shock stage with its screen's pins."""
+    job.set_step(f"Checking the board on {port}")
+    mcu = m.get("mcu", "esp32s3")
+    have = chip_flash_size(job, mcu, port)
+    want = m.get("flash_size") or (HELTEC_FLASH if str(m.get("board", "")).startswith("heltec") else None)
+    if have is not None and have == want:
+        return
+    # Refused: flash_id left the chip in its ROM loader (--after no_reset), where the collar does
+    # nothing. Start its own firmware again.
+    try:
+        _run(job, [sys.executable, "-m", "esptool", "--chip", mcu, "--port", port, "--before", "no_reset",
+                   "--after", "hard_reset", "read_mac"])
+    except Exception as e:  # noqa: BLE001 - the message says to press RST
+        job.log(f"could not restart the device: {e}")
+    rst = " If the collar does not restart, press its RST button once."
+    if have is None:
+        raise FirmwareError(f"could not read the flash size of the device on {port}, so nothing was written." + rst)
+    if have == AIO_FLASH:
+        raise FirmwareError(AIO_REFUSED + rst)
+    raise FirmwareError(f"the device on {port} has {have >> 20} MB of flash, but this firmware is for "
+                        f"{m.get('board') or 'another board'}{f' ({want >> 20} MB)' if want else ''}, so nothing was "
+                        "written." + rst)
+
+
 def flash_usb(job: Job, builds: BuildStore, build_id: str, port: str, mode: str, base_radio: str = "") -> dict:
     """mode "update": write the app, and clear otadata so the collar boots it (this also gets a
     collar out of Meshtastic's update loader, if an older version of this app left it there).
     Settings, keys and fences are kept.
     mode "full": erase everything first. The collar comes back blank and must be set up again.
+
+    Nothing is written to a board the build is not for (check_board).
 
     Meshtastic's update loader is not written in either mode (see the top of this file).
 
@@ -529,6 +579,7 @@ def flash_usb(job: Job, builds: BuildStore, build_id: str, port: str, mode: str,
         raise FirmwareError(f"{port} is not a serial port on this machine")
     m = builds.manifest(build_id)
     d = builds.path(build_id)
+    check_board(job, m, port)
     off = m["offsets"]
     cmd = [sys.executable, "-m", "esptool", "--chip", m.get("mcu", "esp32s3"), "--port", port, "--baud", "460800",
            "--before", "default_reset", "--after", "hard_reset", "write_flash"]
@@ -682,13 +733,12 @@ def setup_collar(job: Job, port: str, base_iface, name: str = "", open_iface=ope
                  boot_wait_s: float = 60, lock: bool = True, restart_s: float = 9,
                  press_reset: bool = False) -> dict:
     """Over USB, make a collar trust and talk to this base: put the base's public key in its admin
-    keys, give it the base's LoRa settings and channels, keep Bluetooth on for the lost beacon, and
-    name it after the dog.
+    keys, give it the base's LoRa settings and channels, keep Bluetooth on for the lost beacon with a
+    random pairing PIN, and name it after the dog.
 
     With lock (the default) the collar is also locked to this base: Meshtastic's managed mode
     refuses settings changes from Bluetooth, USB and the network, so only this base (by its key)
-    can change the collar, and Bluetooth pairing needs a random PIN. Undoing it takes a full
-    install, which erases it.
+    can change the collar. Undoing it takes a full install, which erases it.
 
     Three things about Meshtastic 2.8 shape the order:
     - A fresh collar has no region. Setting one mints its key pair, and its node number becomes a
@@ -752,7 +802,6 @@ def setup_collar(job: Job, port: str, base_iface, name: str = "", open_iface=ope
         iface = _open_collar(job, port, open_iface, max(30, boot_wait_s), "to come back with its new key", identity)
     else:
         iface = _open_collar(job, port, open_iface, max(30, boot_wait_s), "again", identity)
-    pin = None
     locked_msg = ("Added the base's public key to the collar's admin keys"
                   + (" and locked it to this base: its settings can now only be changed by this base, "
                      "or by a full install that erases it" if lock else ""))
@@ -779,45 +828,37 @@ def setup_collar(job: Job, port: str, base_iface, name: str = "", open_iface=ope
             node.setOwner(long_name=long_name, short_name=short_name)
             job.log(f"Named the collar {name}")
 
-        # 3. Bluetooth (the lost beacon needs it), with a random PIN when locking: a fixed one instead
+        # 3. Bluetooth (the lost beacon needs it), with a random PIN, locked or not: a fixed one instead
         # of Meshtastic's default 123456 (boards without a screen) or one shown on a screen inside
-        # the collar's case. Saving it restarts the collar.
-        bt = node.localConfig.bluetooth
-        if lock:
-            import secrets
+        # the collar's case, which GeoCollar keeps on for only a second. Saving it restarts the collar.
+        import secrets
 
-            pin = secrets.randbelow(900000) + 100000
-        wrote_bt = bool(lock) or not bt.enabled
-        if wrote_bt:
-            bt.enabled = True
-            if lock:
-                bt.mode = FIXED_PIN
-                bt.fixed_pin = pin
-            node.writeConfig("bluetooth")
-            job.log("Bluetooth on" + (", pairing PIN set (shown in the collar's panel)" if pin else ""))
-        else:
-            _write_security(node, base_key, lock)  # nothing restarted yet, so it can go now
-            job.log(locked_msg)
+        pin = secrets.randbelow(900000) + 100000
+        bt = node.localConfig.bluetooth
+        bt.enabled = True
+        bt.mode = FIXED_PIN
+        bt.fixed_pin = pin
+        node.writeConfig("bluetooth")
+        job.log("Bluetooth on, pairing PIN set (shown in the collar's panel)")
     finally:
         _close(iface)
 
     # 4. The base's key and the lock, alone in the boot after Bluetooth's restart.
-    if wrote_bt:
-        job.set_step("Waiting for the collar to restart with Bluetooth on", 0.45)
-        time.sleep(restart_s)
-        iface = _open_collar(job, port, open_iface, boot_wait_s, "to restart", identity)
-        try:
-            node_id = _node_id(iface) or node_id
-            node = iface.localNode
-            _check_same_collar(node, collar_key)
-            if _bluetooth_problem(node.localConfig.bluetooth, pin):
-                raise FirmwareError("the collar restarted without its Bluetooth settings, so it was not locked. "
-                                    "Try again; if it keeps failing, do a full install first")
-            job.set_step("Locking the collar to this base", 0.55)
-            _write_security(node, base_key, lock)
-            job.log(locked_msg)
-        finally:
-            _close(iface)
+    job.set_step("Waiting for the collar to restart with Bluetooth on", 0.45)
+    time.sleep(restart_s)
+    iface = _open_collar(job, port, open_iface, boot_wait_s, "to restart", identity)
+    try:
+        node_id = _node_id(iface) or node_id
+        node = iface.localNode
+        _check_same_collar(node, collar_key)
+        if _bluetooth_problem(node.localConfig.bluetooth, pin):
+            raise FirmwareError("the collar restarted without its Bluetooth settings, so it was not set up. "
+                                "Try again; if it keeps failing, do a full install first")
+        job.set_step("Locking the collar to this base" if lock else "Giving the collar the base's key", 0.55)
+        _write_security(node, base_key, lock)
+        job.log(locked_msg)
+    finally:
+        _close(iface)
 
     # 5. Check, after the restart, that it all stuck. If the key or the lock didn't, the collar still
     # takes settings over USB, so they get one more try.

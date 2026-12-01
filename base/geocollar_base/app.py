@@ -331,7 +331,8 @@ class PageGuard:
 class PhoneBodyLimit:
     """Refuse a phone API body over papi.MAX_BODY as it arrives. The Content-Length check in
     phone_api_edges does not see a chunked request, which has none: without this, one such
-    request to the port opened to the internet could fill the base's memory."""
+    request to the port opened to the internet could fill the base's memory. The body is read
+    whole first, so an oversized one gets the API's own error (ApiError, code too_large)."""
 
     def __init__(self, app):
         self.app = app
@@ -339,18 +340,25 @@ class PhoneBodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("path", "").find(papi.PREFIX + "/") < 0:
             return await self.app(scope, receive, send)
-        total = 0
-
-        async def limited():
-            nonlocal total
+        body, message = b"", {"more_body": True}
+        while message.get("more_body"):
             message = await receive()
-            if message["type"] == "http.request":
-                total += len(message.get("body", b""))
-                if total > papi.MAX_BODY:
-                    raise HTTPException(413, "The request is too large.")
-            return message
+            if message["type"] != "http.request":
+                return  # the phone went away: nobody to answer
+            body += message.get("body", b"")
+            if len(body) > papi.MAX_BODY:
+                too_large = JSONResponse({"detail": "The request is too large.", "code": "too_large"}, status_code=413)
+                return await too_large(scope, receive, send)
+        done = False
 
-        await self.app(scope, limited, send)
+        async def replay():
+            nonlocal done
+            if done:
+                return await receive()
+            done = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
 
 
 def phone_openapi(app: FastAPI) -> dict:
@@ -493,8 +501,11 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         a = store.setting("home_anchor")
         if not a:
             return None
-        return protocol.HomeAnchor(ANCHOR_KINDS.get(a.get("kind"), protocol.AnchorKind.NONE),
-                                   a.get("address", ""), int(a.get("rssi", -75)))
+        kind = ANCHOR_KINDS.get(a.get("kind"), protocol.AnchorKind.NONE)
+        address = a.get("address", "")
+        if kind == protocol.AnchorKind.BASE_RADIO and hasattr(link, "base_mac"):
+            address = link.base_mac()  # the collar finds the radio by the end of it
+        return protocol.HomeAnchor(kind, address, int(a.get("rssi", -75)))
 
     def anchor_heard(c: dict) -> dict | None:
         """What the collar last said about hearing the home anchor ({in_range, rssi, threshold,
@@ -585,9 +596,7 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         report_s = c.get("report_s") or 0
         anchor = home_anchor() or protocol.HomeAnchor()
         seq = 0
-        if node_id in sim:
-            if report_s:
-                sim.update(node_id, {"report_s": min(report_s, 600)})
+        if node_id in sim:  # its report interval is the Simulation panel's, not this one
             sim.set_anchor(node_id, anchor, anchor_position())
         elif link.connected:
             seq = store.next_command_seq()  # always numbered: firmware 0.15 skips the number
@@ -642,6 +651,11 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
             return not keys
         # A record from before the fingerprint was kept counts as the list it was sent with.
         return c.get("apps_seq") == c.get("apps_acked") and c.get("apps_for", keys_print(keys)) == keys_print(keys)
+
+    def resend_due(sent: dict) -> bool:
+        """Whether a message tried sent["tries"] times, last at sent["at"], may go again: 1, 2, 4...
+        minutes after the last try, up to APP_RESEND_MAX_S."""
+        return time.time() - sent.get("at", 0) >= min(APP_RESEND_MAX_S, 60 * 2 ** min(sent.get("tries", 0), 10) // 2)
 
     def public_collar(c: dict | None, node_id: str | None = None) -> dict | None:
         """A collar as the page gets it."""
@@ -779,6 +793,33 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
             entry["lat"], entry["lon"] = recorded["lat"], recorded["lon"]
         return entry
 
+    def alert_lost(node_id: str, c: dict) -> bool:
+        """Tell the owner that a collar has gone into lost mode. Only Home Assistant can show it."""
+        dog = c.get("name") if c.get("name") not in (None, "", node_id) else ""
+        sent = fw.notify_home_assistant(
+            f"GeoCollar: {dog or 'a dog'} is lost",
+            f"{dog or f'The dog with collar {node_id}'} is lost: the collar has gone into lost mode and is asking "
+            "for help. Open GeoCollar to see where it is.", f"geocollar_lost_{node_id.lstrip('!')}")
+        log.warning("%s (%s) is lost%s", dog or "a dog", node_id,
+                    "" if sent else ": no alert sent, which only Home Assistant can show")
+        return sent
+
+    def lost_report(node_id: str, c: dict, lost: bool) -> bool | None:
+        """Tell the owner once per loss, over the mesh or a phone. Until Home Assistant has taken the
+        alert, each lost report (a lost collar repeats its Breach every 30 s) tries again; outside Home
+        Assistant only the first says so in the log. A report that is not lost ends the loss. Returns
+        whether this report alerted, or None when it did not try."""
+        told = c.get("lost_alerted")
+        if not lost:
+            if told is not None:
+                store.set_collar_info(node_id, "lost_alerted", None)
+            return None
+        if told or (told is False and not os.environ.get("SUPERVISOR_TOKEN")):
+            return None
+        sent = alert_lost(node_id, c)
+        store.set_collar_info(node_id, "lost_alerted", sent)
+        return sent
+
     def on_status(node_id: str, status: dict) -> None:
         status = dict(status)
         pki, key = status.pop("pki", False), status.pop("sender_key", "")
@@ -794,6 +835,9 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         if recorded:
             # The log: every report, with the position only when it was a fix from that moment.
             entry = log_entry(recorded, in_bt_range(store.collar(node_id) or {}))
+            alerted = lost_report(node_id, c, status.get("msg_type") == "BREACH" or status.get("state") == "LOST")
+            if alerted is not None:
+                entry["alerted"] = alerted
             try:
                 clog.add(node_id, entry)
             except (OSError, ValueError) as e:  # a full disk must not stop the reports
@@ -805,12 +849,21 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
             store.set_collar_info(node_id, "numbered", numbered or None)
         # A collar that has not got the current name and contact yet gets them when it next reports.
         # So does one that reads sequence numbers but last got these without one: until a numbered
-        # message arrives, it would still accept a recording of an old one.
-        if c.get("owner_sent") != owner_for(node_id) or (numbered and not c.get("owner_seq")):
-            push_owner(node_id)
-        want = config_for(node_id)
-        if want is not None and (c.get("config_sent") != want or (numbered and not c.get("config_seq"))):
-            push_config(node_id)
+        # message arrives, it would still accept a recording of an old one. After a failed send
+        # (on_send_error) the tries are spaced out like the app keys': a lost collar reports every
+        # 30 s, and sending both each time would take much of the airtime.
+        resend = c.get("resend")
+        if resend is None or resend_due(resend):
+            want = config_for(node_id)
+            owner_due = c.get("owner_sent") != owner_for(node_id) or (numbered and not c.get("owner_seq"))
+            config_due = want is not None and (c.get("config_sent") != want or (numbered and not c.get("config_seq")))
+            if owner_due:
+                push_owner(node_id)
+            if config_due:
+                push_config(node_id)
+            if resend is not None:  # tried again, or up to date: no failure since the last try
+                store.set_collar_info(node_id, "resend", {"at": time.time(), "tries": resend["tries"] + 1}
+                                      if owner_due or config_due else None)
         # The list of companion app keys goes again until the collar has confirmed it. So it does
         # when the collar's report disagrees with the base about holding any: a collar that was
         # erased has lost its keys, and one that came from another base may still hold that
@@ -819,9 +872,7 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         if c.get("apps_for") not in (None, keys_print(apps)):
             apps_changed(node_id)  # the list it was sent is not the one wanted now (a new node ID): no waiting
         elif not apps_synced(node_id, c) or bool(apps) != bool(status.get("apps")):
-            sent = c.get("apps_sent") or {}
-            wait = min(APP_RESEND_MAX_S, 60 * 2 ** min(sent.get("tries", 0), 10) // 2)
-            if time.time() - sent.get("at", 0) >= wait:
+            if resend_due(c.get("apps_sent") or {}):
                 push_apps(node_id)
         resend_fences(node_id, c, status.get("fence_version"))
 
@@ -840,9 +891,16 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         store.set_collar_info(node_id, "nodeinfo_asked", time.time())
 
     def on_send_error(node_id: str, reason: str) -> None:
-        if store.collar(node_id) is None:
+        c = store.collar(node_id)
+        if c is None:
             return
         store.set_collar_info(node_id, "send_error", {"reason": reason, "at": time.time()})
+        # Which message failed is not known: the name and contact, and the settings, go again with the
+        # collar's next report, and further apart while sends keep failing (see on_status). Both are
+        # numbered, so a copy that did arrive is harmless.
+        store.set_collar_info(node_id, "owner_sent", None)
+        store.set_collar_info(node_id, "config_sent", None)
+        store.set_collar_info(node_id, "resend", c.get("resend") or {"at": 0, "tries": 0})
         # Meshtastic 2.7 says PKI_FAILED, and 2.8 PKI_SEND_FAIL_PUBLIC_KEY, when the radio has no
         # public key for the collar. Give it the one from setup again, and ask the collar for it.
         if reason in ("PKI_FAILED", "PKI_SEND_FAIL_PUBLIC_KEY", "PKI_UNKNOWN_PUBKEY"):
@@ -904,6 +962,7 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         store.set_collar_info(node_id, "public_key", result.get("public_key") or None)
         store.set_collar_info(node_id, "key_mismatch", None)
         store.set_collar_info(node_id, "send_error", None)
+        store.set_collar_info(node_id, "resend", None)  # set up afresh: no waiting for earlier failures
         if result.get("public_key") and link.connected:
             try:
                 link.ensure_contact(node_id)
@@ -1179,7 +1238,12 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
                                        "the Meshtastic app (Settings > Bluetooth), or use a beacon.")
             if str(info.get("connection", "")).startswith("network"):
                 out["warnings"].append("The base radio is connected over the network. Meshtastic turns Bluetooth off "
-                                       "while Wi-Fi is on, so collars cannot hear it. Connect it by USB, or use a beacon.")
+                                       "while Wi-Fi is on, so collars cannot hear it. Use a beacon, or an nRF52 radio (such "
+                                       "as a RAK4631 or T-Echo) connected by USB.")
+            elif info.get("has_wifi"):  # PowerFSM serialEnter: all but nRF52 boards
+                out["warnings"].append("The base radio is an ESP32 board. Meshtastic turns its Bluetooth off while a "
+                                       "program is connected to it by USB, as this base is, so collars cannot hear it. "
+                                       "Use an nRF52 radio (such as a RAK4631 or T-Echo) as the base, or a beacon.")
         return out
 
     @app.get("/api/home-anchor")
@@ -1276,16 +1340,20 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
 
     @app.post("/api/collars/{node_id}/command")
     def command(node_id: str, body: CommandIn):
-        require(node_id)
+        c = require(node_id)
         try:
             action = protocol.CommandAction[body.action.upper()]
         except KeyError as e:
             raise HTTPException(400, f"unknown action {body.action}") from e
-        if action == protocol.CommandAction.SHOCK_ON:
-            if not body.confirm:
-                raise HTTPException(400, "turning shock on needs confirmation")
-            if not 1 <= body.intensity <= protocol.MAX_SHOCK_LEVEL:
-                raise HTTPException(400, f"shock level must be 1 to {protocol.MAX_SHOCK_LEVEL}")
+        if action == protocol.CommandAction.SHOCK_ON and not body.confirm:
+            raise HTTPException(400, "turning shock on needs confirmation")
+        if action in (protocol.CommandAction.SHOCK_ON, protocol.CommandAction.SHOCK) \
+                and not 1 <= body.intensity <= protocol.MAX_SHOCK_LEVEL:
+            raise HTTPException(400, f"shock level must be 1 to {protocol.MAX_SHOCK_LEVEL}")
+        # Not to a dog past the line, or lost: collar firmware before 0.20 would play it in any state.
+        if action == protocol.CommandAction.SHOCK and (c.get("status") or {}).get("state") not in ("INSIDE", "WARNING"):
+            raise HTTPException(409, "a manual shock is only for a dog inside its fences or in the warning band, "
+                                     "and the collar's last report says it is not")
         if not 0 <= body.intensity <= 99:
             raise HTTPException(400, "the level is 0 to 99")
         if not 1 <= body.duration_ms <= MAX_CORRECTION_MS:
@@ -1318,8 +1386,11 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
             dog = c.get("name") or ""
             if dog == node_id:
                 dog = ""
+            # The collar's Bluetooth name starts with its short name, as the radio last heard it; the
+            # one the base gives it once named after the dog, before the radio hears it.
+            short = link.short_name(node_id) if hasattr(link, "short_name") else ""
             out.append({"node_id": node_id, "dog": dog, "pin": c.get("ble_pin"),
-                        "ble_name": protocol.mesh_names(dog)[1] if dog else "", "sim": node_id in sim})
+                        "ble_name": short or (protocol.mesh_names(dog)[1] if dog else ""), "sim": node_id in sim})
         return out
 
     def phones_room() -> int:
@@ -1329,8 +1400,12 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
 
     # -- Linking codes. "Connect app" shows a QR code that is good once, for ENROLL_TTL_S (see
     # phoneapi). The phone then fetches its keys over the network. Codes live in memory only.
-    enrolls: dict[bytes, dict] = {}  # token -> {"phone": id, "secret", "expires", "used"}
+    enrolls: dict[bytes, dict] = {}  # token -> {"phone": id, "secret", "expires", "used", and once used "phone_key", "reply"}
     enroll_lock = threading.Lock()
+    phones_lock = threading.Lock()  # around each read-modify-write of the "phones" setting
+    # Requests from before the base started may be recordings: seen_ivs is gone. Timed on the monotonic
+    # clock, so a host clock that is set back after the start does not shut every phone out.
+    started_mono = time.monotonic()
     seen_ivs: dict[str, dict[bytes, float]] = {}  # phone id -> request IVs seen lately -> when
     last_seen: dict[str, float] = {}  # phone id -> when it last used the API (written out now and then)
 
@@ -1376,10 +1451,16 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
                 return ps, p
         raise HTTPException(404, "unknown phone")
 
-    def save_phone(p: dict) -> None:
-        """Write back one phone's entry (the list may have changed since it was read)."""
-        ps = phones()
-        store.set_setting("phones", [p if x["id"] == p["id"] else x for x in ps])
+    def save_phone(phone_id: int, **fields) -> dict | None:
+        """Change some fields of one phone's entry, as it is now (another request may have changed
+        others since it was read). Returns the entry, or None if the phone was removed."""
+        with phones_lock:
+            ps = phones()
+            p = next((x for x in ps if x["id"] == phone_id), None)
+            if p is not None:
+                p.update(fields)
+                store.set_setting("phones", ps)
+            return p
 
     def all_apps_changed() -> None:
         for node_id in store.collars():
@@ -1401,16 +1482,17 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         name = " ".join("".join(ch for ch in body.name if ch.isprintable()).split())
         if len(name) > MAX_APP_NAME:
             raise HTTPException(400, f"the phone's name is at most {MAX_APP_NAME} characters")
-        ps = phones()
-        taken = {p["id"] for p in ps} | {a["id"] for c in store.collars().values() for a in c.get("apps") or []}
-        key_id = 0
-        while not key_id or key_id in taken:
-            key_id = secrets.randbits(32)
-        key = secrets.token_bytes(protocol.APP_KEY_LEN)
         listed = code_collars()
-        entry = {"id": key_id, "name": name or f"Phone {len(ps) + 1}", "key": key.hex(), "created": time.time(),
-                 "collars": [c["node_id"] for c in listed], "v": 3}
-        store.set_setting("phones", ps + [entry])
+        with phones_lock:
+            ps = phones()
+            taken = {p["id"] for p in ps} | {a["id"] for c in store.collars().values() for a in c.get("apps") or []}
+            key_id = 0
+            while not key_id or key_id in taken:
+                key_id = secrets.randbits(32)
+            key = secrets.token_bytes(protocol.APP_KEY_LEN)
+            entry = {"id": key_id, "name": name or f"Phone {len(ps) + 1}", "key": key.hex(), "created": time.time(),
+                     "collars": [c["node_id"] for c in listed], "v": 3}
+            store.set_setting("phones", ps + [entry])
         all_apps_changed()  # the collars start learning the key now; the phone gets it when it scans
         code = new_code(entry, request)
         return {**phones_view(), "phone": {"id": f"{key_id:08x}", "name": entry["name"]}, **code, "collars": listed}
@@ -1439,10 +1521,9 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         """A code with the base's collars and no key, to bring a phone linked by an older base up
         to date after collars were added. Anyone could read it; without the phone's key it opens
         nothing. Phones on the API fetch the list themselves."""
-        ps, p = find_phone(phone_id)
+        _, p = find_phone(phone_id)
         listed = code_collars()
-        p["collars"] = [c["node_id"] for c in listed]
-        store.set_setting("phones", ps)
+        save_phone(p["id"], collars=[c["node_id"] for c in listed])
         return {**phones_view(), "phone": {"id": phone_id.lower(), "name": p.get("name", "")},
                 "code": protocol.home_pairing_code(home_id(), listed), "collars": listed}
 
@@ -1450,8 +1531,9 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
     def unlink_phone(phone_id: str):
         """Take a phone's access away: its API key is deleted at once, and every collar gets the
         list without it."""
-        ps, p = find_phone(phone_id)
-        store.set_setting("phones", [x for x in ps if x is not p])
+        with phones_lock:
+            ps, p = find_phone(phone_id)
+            store.set_setting("phones", [x for x in ps if x is not p])
         with enroll_lock:
             for t in [t for t, e in enrolls.items() if e["phone"] == p["id"]]:
                 del enrolls[t]
@@ -1600,12 +1682,16 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         store.set_setting("phone_url", url or None)
         return phone_urls(request)
 
-    # -- The phone API itself (see phoneapi.py and docs/phone-api.md) -----------------------------
+    # -- The phone API itself (see phoneapi.py and docs/phone-api.openapi.json) -------------------
     phone_router = APIRouter(prefix=papi.PREFIX, tags=["phone"])
     # Descriptions spelled out: Python's own names for the codes differ between versions.
     ERRORS = {s: {"model": papi.ApiError, "description": d} for s, d in (
         (400, "Damaged request"), (401, "Unknown phone, or clock too far off"), (403, "Does not match the code"),
         (409, "Seen before"), (410, "Code ran out or was used"), (413, "Too large"))}
+
+    def errors(*codes: int) -> dict:
+        """The errors one operation can answer with."""
+        return {s: ERRORS[s] for s in codes}
 
     def fail(status: int, code: str, detail: str, **extra) -> JSONResponse:
         return JSONResponse({"detail": detail, "code": code, **extra}, status_code=status)
@@ -1617,8 +1703,7 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         now = time.time()
         last_seen[pid] = now
         if now - (p.get("last_seen") or 0) > 600:  # on disk now and then, not on every call
-            p["last_seen"] = now
-            save_phone(p)
+            save_phone(p["id"], last_seen=now)
 
     def phone_call(op: str, env: papi.PhoneRequest):
         """Open a phone's request: (phone entry, request body, reply function), or an error response."""
@@ -1634,7 +1719,8 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         except (ValueError, KeyError, TypeError):
             return fail(401, "unknown_phone", "The request does not open with this phone's key. Link the phone again.")
         now = time.time()
-        if abs(ts / 1000 - now) > papi.CLOCK_SKEW_S:
+        # Not from before the base started either: the requests seen before then are forgotten.
+        if abs(ts / 1000 - now) > papi.CLOCK_SKEW_S or ts < server_ms() - (time.monotonic() - started_mono) * 1000:
             return fail(401, "clock", "The phone's clock is too far from the base's.", server_time=server_ms())
         iv = papi.b64d(env.iv)
         with enroll_lock:
@@ -1655,11 +1741,12 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         return {"x-plaintext": {"request": {"$ref": f"#/components/schemas/{req.__name__}"},
                                 "reply": {"$ref": f"#/components/schemas/{rep.__name__}"}}}
 
-    @phone_router.post("/enroll", response_model=papi.EnrollReply, responses=ERRORS, operation_id="enroll",
-                       summary="Link this phone with a Connect app code",
+    @phone_router.post("/enroll", response_model=papi.EnrollReply, responses=errors(400, 403, 410, 413),
+                       operation_id="enroll", summary="Link this phone with a Connect app code",
                        openapi_extra={"x-plaintext": {"reply": {"$ref": "#/components/schemas/Welcome"}}})
     def phone_enroll(body: papi.EnrollRequest):
-        """Link a phone with the one-time code from the QR code (see the description above)."""
+        """Link a phone with the one-time code from the QR code (see the description above). The
+        same phone asking again (its answer was lost on the way) gets the same answer."""
         try:
             token, phone_pub, proof = papi.b64d(body.token), papi.b64d(body.phone_key), papi.b64d(body.proof)
         except ValueError:
@@ -1671,6 +1758,8 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
             if not hmac.compare_digest(proof, papi.enroll_proof(e["secret"], token, phone_pub)):
                 return fail(403, "bad_request", "The request does not match the code.")
             if e["used"]:
+                if e.get("reply") and hmac.compare_digest(phone_pub, e["phone_key"]):
+                    return e["reply"]  # only that phone's private key opens it
                 return fail(410, "used", "This code was used already. Show a new one under Connect app on the base.")
             mine = papi.new_private_key()
             try:
@@ -1678,22 +1767,22 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
             except ValueError:
                 return fail(400, "bad_request", "The phone's key is not a P-256 public key.")
             e["used"] = True
-        ps = phones()
-        p = next((x for x in ps if x["id"] == e["phone"]), None)
-        if p is None:
-            return fail(410, "expired", "This phone was removed on the base.")
         base_pub = papi.public_bytes(mine)
         key = papi.api_key(shared, e["secret"], token, phone_pub, base_pub)
         listed = code_collars()
-        p.update(api_key=key.hex(), enrolled=time.time(), v=3, collars=[c["node_id"] for c in listed])
-        save_phone(p)
+        p = save_phone(e["phone"], api_key=key.hex(), enrolled=time.time(), v=3, collars=[c["node_id"] for c in listed])
+        if p is None:
+            return fail(410, "expired", "This phone was removed on the base.")
         pid = f"{p['id']:08x}"
         seen_ivs.pop(pid, None)
         log.info("phone %s (%s) linked over the network", pid, p.get("name"))
         welcome = {"phone_id": pid, "home": home_id(), "ble_key_id": p["id"],
                    "ble_key": papi.b64e(bytes.fromhex(p["key"])), "urls": phone_urls()["urls"],
                    "collars": listed, "server_time": server_ms()}
-        return {"base_key": papi.b64e(base_pub), **papi.seal(key, papi.welcome_aad(token), welcome)}
+        reply = {"base_key": papi.b64e(base_pub), **papi.seal(key, papi.welcome_aad(token), welcome)}
+        with enroll_lock:
+            e.update(phone_key=phone_pub, reply=reply)
+        return reply
 
     STATUS_FIELDS = tuple(papi.CollarStatus.model_fields)
 
@@ -1706,8 +1795,8 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
                    via_phone=s.get("via_phone"), fix_age_s=s.get("fix_age_s"), in_range=in_bt_range(c))
         return out
 
-    @phone_router.post("/collars", response_model=papi.Envelope, responses=ERRORS, openapi_extra=plaintext("collars"),
-                       operation_id="collars", summary="Every collar with its last report")
+    @phone_router.post("/collars", response_model=papi.Envelope, responses=errors(401, 409, 413),
+                       openapi_extra=plaintext("collars"), operation_id="collars", summary="Every collar with its last report")
     def phone_collars(env: papi.PhoneRequest):
         """Every collar on the base with its last report: what the app shows when it is not near
         the dog. Also the addresses to use from now on."""
@@ -1719,8 +1808,7 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         listed = code_collars()
         ids = [c["node_id"] for c in listed]
         if p.get("collars") != ids:  # it has every collar now: nothing "missing" on the page
-            p["collars"] = ids
-            save_phone(p)
+            save_phone(p["id"], collars=ids)
         out = [{**c, "status": phone_status(all_c.get(c["node_id"]) or {})} for c in listed]
         return reply({"home": home_id(), "urls": phone_urls()["urls"], "collars": out, "server_time": server_ms()})
 
@@ -1739,8 +1827,9 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
         every = 30 if s.get("state") in ("OUTSIDE", "LOST") or s.get("beacon_active") else (c.get("report_s") or 600)
         return time.time() - heard > 2 * every + 60
 
-    @phone_router.post("/relay", response_model=papi.Envelope, responses=ERRORS, openapi_extra=plaintext("relay"),
-                       operation_id="relay", summary="Pass on a collar's report heard over Bluetooth")
+    @phone_router.post("/relay", response_model=papi.Envelope, responses=errors(400, 401, 409, 413),
+                       openapi_extra=plaintext("relay"), operation_id="relay",
+                       summary="Pass on a collar's report heard over Bluetooth")
     def phone_relay(env: papi.PhoneRequest):
         """A collar's report that the phone got over Bluetooth. The base keeps it when it has not
         heard the collar over the mesh lately; otherwise the collar is getting through itself."""
@@ -1772,9 +1861,13 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
                       fix_age_s=req.fix_age_s)
         if req.phone_position:
             status["phone_pos"] = req.phone_position.model_dump()
-        recorded = store.record_status(req.node_id, status, direct=False)
+        # Dated when the phone got it, not now.
+        recorded = store.record_status(req.node_id, status, direct=False, received=time.time() - req.age_ms / 1000)
         if recorded:
             entry = {**log_entry(recorded), "via": "phone"}
+            alerted = lost_report(req.node_id, c, status["state"] == "LOST")
+            if alerted is not None:
+                entry["alerted"] = alerted
             try:
                 clog.add(req.node_id, entry)
             except (OSError, ValueError) as e:
@@ -1859,7 +1952,8 @@ def create_app(settings: dict | None = None, link: MeshLink | None = None) -> Fa
 
     def note_latest(m: dict) -> None:
         store.set_setting("fw_latest", {**fw.identity(m), "subject": m.get("geocollar_subject") or "",
-                                        "built_at": m.get("built_at"), "checked_at": time.time()})
+                                        "board": m.get("board"), "built_at": m.get("built_at"),
+                                        "checked_at": time.time()})
         store.set_setting("fw_check_error", None)
         period = fw.CHECK_EVERY[check_every()]
         store.set_setting("fw_check_next", time.time() + period if period else None)

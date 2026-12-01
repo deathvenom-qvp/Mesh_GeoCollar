@@ -115,9 +115,11 @@ def test_base_info_reports_settings_and_problems():
     class Iface:
         localNode = Node()
         metadata = Meta()
+        nodes = {"!0badf00d": {"user": {"shortName": "1a2b"}}, "!a1b2c3d4": {"user": {"shortName": "c3d4"}}}
 
         def getMyNodeInfo(self):
-            return {"user": {"id": "!0badbase", "longName": "Base", "hwModel": "HELTEC_V3", "publicKey": "a2V5"}}
+            return {"user": {"id": "!0badbase", "longName": "Base", "hwModel": "HELTEC_V3", "publicKey": "a2V5",
+                             "macaddr": "NIUYq80B"}}  # 34:85:18:ab:cd:01, base64 as the library keeps it
 
     link = MeshLink(lambda *_: None, serial_port="/dev/ttyUSB0")
     link.iface = Iface()
@@ -128,6 +130,28 @@ def test_base_info_reports_settings_and_problems():
     Node.localConfig.lora.region = config_pb2.Config.LoRaConfig.RegionCode.US
     Node.localConfig.lora.tx_enabled = True
     assert link.base_info()["issues"] == []
+
+    # Bluetooth anyone can pair with: whoever does can command the collars through the radio.
+    modes = config_pb2.Config.BluetoothConfig.PairingMode
+    bt = Node.localConfig.bluetooth
+    bt.enabled, bt.mode, bt.fixed_pin = True, modes.Value("FIXED_PIN"), 123456
+    assert "default PIN 123456" in " ".join(link.base_info()["issues"])
+    bt.mode = modes.Value("NO_PIN")
+    assert "needs no PIN" in " ".join(link.base_info()["issues"])
+    bt.mode, bt.fixed_pin = modes.Value("FIXED_PIN"), 482913
+    assert link.base_info()["issues"] == []
+    bt.fixed_pin = 0  # hidden from this client: it can't be judged
+    assert link.base_info()["issues"] == []
+    bt.mode, bt.enabled = modes.Value("NO_PIN"), False
+    assert link.base_info()["issues"] == []
+
+    # The radio's MAC address, and the short names it heard: one that is the end of the node ID is
+    # only a stand-in (Meshtastic 2.8 names a node after its MAC and numbers it by its key).
+    assert link.base_mac() == "34:85:18:AB:CD:01"
+    assert link.short_name("!0badf00d") == "1a2b"
+    assert link.short_name("!a1b2c3d4") == "" and link.short_name("!12345678") == ""
+    link.iface = None
+    assert link.base_mac() == "" and link.short_name("!0badf00d") == ""
 
 
 def test_radio_gets_the_collars_key_and_reports_failed_sends(monkeypatch):

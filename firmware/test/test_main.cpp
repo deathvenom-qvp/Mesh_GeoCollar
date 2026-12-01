@@ -525,6 +525,111 @@ static void testShockCaps()
     CHECK(d.correction == Correction::None && !d.verify);
 }
 
+// A shock the owner sends by hand obeys the same rules as the fence's own.
+static void testManualShock()
+{
+    FenceSet f;
+    f.zoneCount = 1;
+    f.zones[0] = square(ZoneKind::KeepIn, 3, 5, 5); // with a 3 m danger band
+    const auto setUp = [](FenceEngine &e) {
+        Settings &s = e.settings();
+        s.shockEnabled = true;
+        s.maxShockLevel = 30;
+        s.lostConfirmFixes = 10;
+        s.maxShocksPerBreach = 2;
+        s.maxShocksPerHour = 3;
+    };
+    uint32_t t = 0;
+
+    // Shock off: refused, on a fresh engine with no cap anywhere near.
+    FenceEngine off;
+    setUp(off);
+    off.settings().shockEnabled = false;
+    off.setFences(f);
+    off.onFix(fixAt(100, 100, t += 1000));
+    CHECK(off.manualShock(20, t += 1000) == 0);
+
+    FenceEngine e;
+    setUp(e);
+    CHECK(e.manualShock(20, t += 1000) == 0); // no fences: the collar does not know where the dog is
+    e.setFences(f);
+    CHECK(e.state() == CollarState::Inside);
+    CHECK(e.manualShock(20, t += 1000) == 0); // Inside only by default (after a restart): no fix has placed the dog
+    e.onFix(fixAt(100, 100, t += 1000));
+    CHECK(e.manualShock(0, t += 1000) == 0);   // level 0 is no shock
+    CHECK(e.manualShock(20, t += 1000) == 20);
+    CHECK(e.manualShock(90, t += 1000) == 30); // capped
+    CHECK(e.manualShock(20, t += 1000) == 0);  // per-breach cap (2) reached
+    // A fix clear of the bands starts a new breach count, but the owner's shocks count towards the hourly cap (3).
+    e.onFix(fixAt(100, 100, t += 1000));
+    CHECK(e.manualShock(20, t += 1000) == 20);
+    e.onFix(fixAt(100, 100, t += 1000));
+    CHECK(e.manualShock(20, t += 1000) == 0);
+    CHECK(twice(e, 1.5, 100, t).correction == Correction::Vibrate); // and the fence's own next shock is refused too
+    // New fences: the dog is taken as inside again, but not placed until the next fix.
+    e.setFences(f);
+    e.onFix(fixAt(100, 100, t += 3600000)); // an hour later: the hourly cap is free again
+    e.setFences(f);
+    CHECK(e.manualShock(20, t += 1000) == 0);
+    e.onFix(fixAt(100, 100, t += 1000));
+    CHECK(e.manualShock(20, t += 1000) == 20);
+
+    // A fix from too few satellites does not place the dog.
+    FenceEngine few;
+    setUp(few);
+    few.setFences(f);
+    few.onFix(fixAt(100, 100, t += 1000, 150, 5));
+    CHECK(few.manualShock(20, t += 1000) == 0);
+    // Lost, with every cap free: never.
+    FenceEngine lost;
+    setUp(lost);
+    lost.setFences(f);
+    lost.onFix(fixAt(100, 100, t += 1000));
+    lost.forceLost();
+    CHECK(lost.manualShock(20, t += 1000) == 0);
+
+    // Home, near the anchor, counts as placed: the GPS is off there and needs no fix.
+    FenceEngine home;
+    setUp(home);
+    home.setFences(f);
+    CHECK(home.manualShock(20, t += 1000, true) == 20);
+
+    // Near the line (Warning): allowed, and it counts towards this breach.
+    FenceEngine w;
+    setUp(w);
+    w.setFences(f);
+    CHECK(twice(w, 1.5, 100, t).correction == Correction::Shock);
+    CHECK(w.state() == CollarState::Warning);
+    CHECK(w.manualShock(20, t += 1000) == 20);
+    CHECK(w.manualShock(20, t += 1000) == 0); // the fence's shock and the owner's: 2 this breach
+    // Lost: never. Lost cleared by the owner: only once a fix has placed the dog again.
+    w.forceLost();
+    CHECK(w.manualShock(20, t += 3600000) == 0);
+    w.clearLost();
+    CHECK(w.state() == CollarState::Inside);
+    CHECK(w.manualShock(20, t += 1000) == 0);
+    w.onFix(fixAt(100, 100, t += 1000));
+    CHECK(w.manualShock(20, t += 1000) == 20);
+
+    // Past the line: never, whatever the caps say.
+    FenceEngine out;
+    out.settings().shockEnabled = true;
+    out.settings().lostConfirmFixes = 10;
+    out.setFences(f);
+    uint32_t u = 0;
+    out.onFix(fixAt(-5, 100, u += 1000));
+    out.onFix(fixAt(-5, 100, u += 1000));
+    CHECK(out.state() == CollarState::Outside);
+    CHECK(out.manualShock(20, u += 1000) == 0);
+    CHECK(out.manualShock(20, u += 1000, true) == 0); // home does not override the state
+    FenceEngine in2;
+    in2.settings().shockEnabled = true;
+    in2.settings().correctionsEnabled = false;
+    in2.setFences(f);
+    in2.onFix(fixAt(100, 100, u += 1000));
+    CHECK(in2.manualShock(20, u += 1000) == 0); // corrections off
+}
+
 static void testBands()
 {
     FenceEngine e;
@@ -1935,6 +2040,7 @@ int main()
     testStateMachine();
     testFenceReload();
     testShockCaps();
+    testManualShock();
     testBands();
     testSecondLook();
     testPulser();

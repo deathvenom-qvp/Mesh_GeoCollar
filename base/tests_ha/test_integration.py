@@ -2,12 +2,16 @@
 """The GeoCollar integration: set up from the base app's discovery, passing the phone API on at
 Home Assistant's own address, and telling the base that address."""
 
+from datetime import timedelta
+
 from aiohttp import web
 from homeassistant.config_entries import SOURCE_HASSIO, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 DOMAIN = "geocollar"
 
@@ -64,6 +68,10 @@ async def test_discovered_set_up_and_passing_on(hass: HomeAssistant, hass_client
     # The base is told Home Assistant's addresses with the path.
     assert seen["links"][-1] == {"external": "https://ha.example.com/api/geocollar/phone",
                                  "internal": "http://192.168.1.5:8123/api/geocollar/phone"}
+    # And again every hour, so the base keeps giving phones these addresses.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=1, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(seen["links"]) == 2 and seen["links"][-1] == seen["links"][0]
     # Discovered again (the app restarted): no second entry.
     r = await discover(hass, server)
     assert r["type"] is FlowResultType.ABORT and r["reason"] == "already_configured"
