@@ -55,6 +55,9 @@ postamble, and the "vibrate at 0" stop frame). No OpenShock source code is copie
   `base/geocollar_base/static/vendor/qrcode-generator/`. "QR Code" is a registered trademark of
   DENSO WAVE INCORPORATED.
 - [FastAPI](https://fastapi.tiangolo.com) and [Uvicorn](https://www.uvicorn.org) for the base app.
+- [esptool](https://github.com/espressif/esptool) (GPL-2.0-or-later), by Espressif,
+  [websockets](https://github.com/python-websockets/websockets) (BSD-3-Clause) and
+  [cryptography](https://github.com/pyca/cryptography) (Apache-2.0 / BSD-3-Clause), also used by the base app.
 
 ## The phone app
 
@@ -62,7 +65,8 @@ postamble, and the "vibrate at 0" stop frame). No OpenShock source code is copie
 into this repository. Each build writes their licences into the app as `licenses.txt`.
 
 - [Capacitor](https://capacitorjs.com) 8 (MIT), by the Ionic team, wraps the app for Android and
-  iOS, with its [App](https://github.com/ionic-team/capacitor-plugins) and Preferences plugins.
+  iOS, with its [App](https://github.com/ionic-team/capacitor-plugins), Filesystem, Preferences
+  and Share plugins.
   The Android and iOS projects in `app/android` and `app/ios` started as Capacitor's templates.
 - [@capacitor-community/bluetooth-le](https://github.com/capacitor-community/bluetooth-le) 8.3.0
   (MIT), by pwespi and contributors, for Bluetooth.
