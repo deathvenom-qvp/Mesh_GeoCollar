@@ -6,7 +6,7 @@
 #define LOW 0
 #define ADC_11db 3
 #define RADIOLIB_NC 255
-#define ADC1_GPIO1_CHANNEL 0
+#define ADC_CHANNEL_0 0
 void pinMode(uint8_t, uint8_t);
 void digitalWrite(uint8_t, uint8_t);
 int digitalRead(uint8_t);

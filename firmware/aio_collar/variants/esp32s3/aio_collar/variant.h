@@ -110,7 +110,7 @@
 // README, the voltage Meshtastic sees comes from CollarBattery (one unified value for one or two batteries).
 // Without the hook the firmware still works and simply reports battery 1 alone.
 #define BATTERY_PIN 1
-#define ADC_CHANNEL ADC1_GPIO1_CHANNEL
+#define ADC_CHANNEL ADC_CHANNEL_0 // GPIO1 = ADC1_CH0 (Meshtastic 2.8 wants the adc_channel_t name)
 #define ADC_MULTIPLIER 2.0 // 1:2 divider (trim with the "ADC multiplier override" setting)
 #define BATTERY_SENSE_SAMPLES 15
 #define EXT_PWR_DETECT 11 // HIGH when USB 5 V is present (VBUS divider)
