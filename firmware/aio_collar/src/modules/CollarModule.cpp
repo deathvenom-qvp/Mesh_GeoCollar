@@ -89,7 +89,7 @@ CollarModule::CollarModule() : SinglePortModule("collar", meshtastic_PortNum_PRI
         digitalWrite(pin, LOW);
     }
     pinMode(COLLAR_PIN_USB_PRESENT, INPUT);
-    CollarBattery::instance(); // one-or-two-battery monitor (also started by the Power.cpp hook, if that is in)
+    CollarBattery::instance(); // one-or-two-battery monitor (Meshtastic's battery hook may have started it already)
     esp_timer_create_args_t args = {};
     args.callback = &CollarModule::deadlineCb;
     args.arg = this;
@@ -183,7 +183,12 @@ ProcessMessage CollarModule::handleReceived(const meshtastic_MeshPacket &mp)
         // The charge state comes from the chargers' ~CHG line (read by CollarLed); Meshtastic itself only
         // knows "USB and a battery", because the firmware also uses that line to light the LED red.
         bool charging = collarLed ? collarLed->charging() : powerStatus->getIsCharging();
-        snprintf(msg, sizeof(msg), "collar: %s, %u%%%s", packs, (unsigned)powerStatus->getBatteryChargePercent(),
+        // With no battery Meshtastic reports 101% (its code for "external power"), so give a percentage only
+        // when there is a battery.
+        char pct[16] = "";
+        if (powerStatus->getHasBattery())
+            snprintf(pct, sizeof(pct), ", %u%%", (unsigned)powerStatus->getBatteryChargePercent());
+        snprintf(msg, sizeof(msg), "collar: %s%s%s", packs, pct,
                  charging ? ", charging" : (powerStatus->getHasUSB() ? ", on USB" : ""));
         reply(mp, msg);
         return isText ? ProcessMessage::CONTINUE : ProcessMessage::STOP;

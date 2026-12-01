@@ -106,21 +106,19 @@
 #define GPS_THREAD_INTERVAL 50
 
 // ---------------------------------------------------------------- power
-// BATTERY_PIN stays defined so the stock analog battery code is compiled in. With the Power.cpp hook from the
-// README, the voltage Meshtastic sees comes from CollarBattery (one unified value for one or two batteries).
-// Without the hook the firmware still works and simply reports battery 1 alone.
-#define BATTERY_PIN 1
-#define ADC_CHANNEL ADC_CHANNEL_0 // GPIO1 = ADC1_CH0 (Meshtastic 2.8 wants the adc_channel_t name)
-#define ADC_MULTIPLIER 2.0 // 1:2 divider (trim with the "ADC multiplier override" setting)
-#define BATTERY_SENSE_SAMPLES 15
+// No BATTERY_PIN, on purpose. Meshtastic 2.8 reads a battery pin through its own ESP-IDF ADC handle, and an ADC
+// unit can only have one handle, so the readings of battery 2 (IO2) and the shock-stage sense (IO10), which are on
+// the same ADC1, would then fail. CollarBattery reads both batteries instead, and firmware/build.sh adds a hook to
+// Meshtastic's Power.cpp (aio_collar/add_power_hook.py) that hands Meshtastic its one voltage for one or two
+// batteries. Meshtastic's percentage, low-battery shutdown and battery telemetry then work from that as usual.
 #define EXT_PWR_DETECT 11 // HIGH when USB 5 V is present (VBUS divider)
 // IO12 (~CHG of both chargers) is not given to Meshtastic as EXT_CHRG_DETECT: the firmware pulls that line low to
 // light the LED red, and Meshtastic would read that as charging, and so as USB power. Meshtastic therefore counts
 // "USB and a battery" as charging; the LED and the !battery reply read the real charge state from IO12.
 
 // two batteries (CollarBattery)
-#define COLLAR_PIN_BAT1_ADC BATTERY_PIN // VBAT1 / 2
-#define COLLAR_PIN_BAT2_ADC 2           // VBAT2 / 2
+#define COLLAR_PIN_BAT1_ADC 1           // VBAT1 / 2 (ADC1 channel 0)
+#define COLLAR_PIN_BAT2_ADC 2           // VBAT2 / 2 (ADC1 channel 1)
 #define COLLAR_PIN_CHG1_DIS 45          // HIGH pauses charger 1
 #define COLLAR_PIN_CHG2_DIS 46          // HIGH pauses charger 2
 

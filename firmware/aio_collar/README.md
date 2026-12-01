@@ -23,10 +23,11 @@ firmware/build.sh aio-collar-oled     # debug build with the SSD1306 on header J
 
 The script checks out Meshtastic (the newest release of the series in `firmware/MESHTASTIC_VERSION`), copies
 `variants/esp32s3/aio_collar/` into its `variants/esp32s3/` and `src/modules/` into
-`src/modules/optional/AioCollar/`, and builds. Meshtastic 2.8 and later pick up a module in
-`src/modules/optional/` by themselves (it calls `setupAioCollar()` from `AioCollar.h`), so no Meshtastic file is
-edited. The images end up in `firmware/.meshtastic/.pio/build/aio-collar/`: `firmware-*.factory.bin` is the whole
-flash for a new board (write it at 0x0), `firmware-*.bin` the app alone, for updates.
+`src/modules/optional/AioCollar/`, adds one battery hook to Meshtastic's `src/Power.cpp` (section 3), and builds.
+Meshtastic 2.8 and later pick up a module in `src/modules/optional/` by themselves (it calls `setupAioCollar()`
+from `AioCollar.h`); the battery hook is the only change to a Meshtastic file, and the script puts `Power.cpp` back
+before every build. The images end up in `firmware/.meshtastic/.pio/build/aio-collar/`: `firmware-*.factory.bin` is
+the whole flash for a new board (write it at 0x0), `firmware-*.bin` the app alone, for updates.
 
 GitHub builds the same firmware on every push and pull request (CI job "Firmware build (AIO collar)"); the two
 images are attached to each run as the artifact `aio-collar-firmware`.
@@ -122,23 +123,25 @@ BQ24074 charger, and each charger feeds the shared supply rail through an ideal 
   are present, and derives one percentage from it as usual. With one battery it is simply that
   battery. The `!battery` command and the log show the individual voltages.
 
-To feed the unified value into Meshtastic's normal battery reporting, add this to `src/Power.cpp` (in
-`firmware/.meshtastic/` after a first `firmware/build.sh aio-collar`; the script itself leaves Meshtastic's files
-alone, and the GitHub build does not have the hook):
+**How Meshtastic gets the battery level.** Battery 1 (GPIO1), battery 2 (GPIO2) and the shock-stage sense
+input (GPIO10) are all on the ESP32-S3's ADC1. Meshtastic 2.8 reads a board's battery pin through its own ESP-IDF
+ADC handle, and an ADC unit can only have one handle, so if Meshtastic read battery 1 itself, the readings of
+battery 2 and of the shock sense would fail (and with them battery detection and the arming check). So the variant
+gives Meshtastic no `BATTERY_PIN`: `CollarBattery` reads the ADC, and `firmware/build.sh` adds this hook to the
+start of `AnalogBatteryLevel::getBattVoltage()` in Meshtastic's `src/Power.cpp` (`add_power_hook.py` does it):
 
 ```cpp
-// near the other includes
-#if defined(AIO_COLLAR)
-#include "modules/optional/AioCollar/CollarBattery.h"
-#endif
-
-// first lines of AnalogBatteryLevel::getBattVoltage()
-#if defined(AIO_COLLAR)
-        return collarBatteryMv(); // one or two batteries as one value
+#if defined(AIO_COLLAR) // AIO collar battery hook, added by firmware/build.sh (firmware/aio_collar/add_power_hook.py)
+        extern uint16_t collarBatteryMv();
+        return collarBatteryMv(); // one or two batteries as one value, read by CollarBattery
 #endif
 ```
 
-Without this hook everything still builds and runs, but the app shows battery 1 alone.
+Meshtastic's percentage, low-battery shutdown and battery telemetry then work from the unified value as usual. If
+Meshtastic changes that function, `add_power_hook.py` stops the build with a message instead of guessing. A build
+made without the hook still runs, but Meshtastic sees no battery. Meshtastic's "ADC multiplier override" setting
+does not apply here; to trim the reading, set the divider in the build flags, for example
+`-D COLLAR_BAT_DIVIDER=2.02f`.
 
 If the two batteries have different capacities, set the weights in the build flags, for example
 `-D COLLAR_BAT1_MAH=1200 -D COLLAR_BAT2_MAH=600`. Equal batteries need nothing.

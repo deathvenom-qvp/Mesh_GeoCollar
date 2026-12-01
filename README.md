@@ -105,7 +105,8 @@ attaches the images. Each build of main is also published as the `firmware-lates
 (packaged by `firmware/package.py`), which the base app downloads and flashes to collars over USB
 from its **Collar firmware** panel. See [base/DOCS.md](base/DOCS.md#updating-collar-firmware).
 The AIO collar build is also run on every push and pull request, and its images are attached to the run as
-`aio-collar-firmware`; it is not published to `firmware-latest`.
+`aio-collar-firmware`; it is not published to `firmware-latest`. Unlike GeoCollar, the AIO build adds one small
+battery hook to Meshtastic's `src/Power.cpp` (section 3 of [firmware/aio_collar/README.md](firmware/aio_collar/README.md) says why).
 
 ## Run the base station
 

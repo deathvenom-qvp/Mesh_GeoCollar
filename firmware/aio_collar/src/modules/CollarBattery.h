@@ -21,7 +21,8 @@
 //   * re-tests a battery it believes is present once an hour, and at once if its voltage jumps (a charger
 //     hunting on a connector whose battery was pulled swings by more than a volt);
 //   * gives Meshtastic one voltage (capacity-weighted mean of the batteries that are present), from which the
-//     stock code derives one percentage. See the README for the three-line hook in src/Power.cpp.
+//     stock code derives one percentage. firmware/build.sh adds the hook to src/Power.cpp that asks for it
+//     (aio_collar/add_power_hook.py). This class owns ADC1: Meshtastic is given no BATTERY_PIN (see variant.h).
 
 #include "configuration.h"
 
