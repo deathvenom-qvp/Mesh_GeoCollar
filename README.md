@@ -78,6 +78,7 @@ Inside the fences the base makes no difference: the collar enforces them on its 
 | `firmware/GeoCollar/` | The Meshtastic module (C++). Fence engine, CaiXianLin frame builder, wire protocol, Meshtastic glue. |
 | `firmware/build.sh` | Checks out the latest Meshtastic patch release of the series in `firmware/MESHTASTIC_VERSION`, drops the module into `src/modules/optional/`, builds. |
 | `firmware/test/` | PC tests for everything that does not need hardware (`make -C firmware/test`). |
+| `firmware/aio_collar/` | Firmware for the AIO collar board (v0.11: RAK3112 base board, plus a hat with the GPS, shock stage, motor and buzzer): Meshtastic board variant, collar control module, status LED and PC tests. Built with `firmware/build.sh aio-collar`. See [firmware/aio_collar/README.md](firmware/aio_collar/README.md). |
 | `base/` | Base station app (Python, FastAPI, Leaflet map), Dockerfile, and Home Assistant app manifest. |
 | `app/` | Phone app for Android and iOS ([Capacitor](https://capacitorjs.com), plain JavaScript, Leaflet map). See [app/README.md](app/README.md). |
 | `docs/protocol.md` | Message format between collars and base, and between a collar and the phone app. |
@@ -91,6 +92,7 @@ git clone https://github.com/deathvenom-qvp/Mesh_GeoCollar && cd Mesh_GeoCollar
 git submodule update --init --checkout --depth 1 reference/meshtastic-firmware reference/openshock-firmware   # optional
 pip install platformio==6.2.0   # the version Meshtastic 2.8 pins
 firmware/build.sh            # Heltec Wireless Tracker V1.1
+firmware/build.sh aio-collar # the AIO collar board (see firmware/aio_collar/README.md)
 ```
 
 GeoCollar uses Meshtastic's optional-module slot, so no Meshtastic file is modified. Each build
@@ -102,6 +104,9 @@ are in `firmware/GeoCollar/GeoCollarConfig.h`. CI builds the firmware on every p
 attaches the images. Each build of main is also published as the `firmware-latest` release
 (packaged by `firmware/package.py`), which the base app downloads and flashes to collars over USB
 from its **Collar firmware** panel. See [base/DOCS.md](base/DOCS.md#updating-collar-firmware).
+The AIO collar build is also run on every push and pull request, and its images are attached to the run as
+`aio-collar-firmware`; it is not published to `firmware-latest`. Unlike GeoCollar, the AIO build adds one small
+battery hook to Meshtastic's `src/Power.cpp` (section 3 of [firmware/aio_collar/README.md](firmware/aio_collar/README.md) says why).
 
 ## Run the base station
 
