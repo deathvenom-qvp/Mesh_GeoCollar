@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make -C firmware/test
+      - name: AIO collar battery and status LED tests
+        run: make -C firmware/aio_collar/host_test
 
   base-tests:
     name: Base app tests
@@ -78,6 +80,37 @@ jobs:
           gh release upload firmware-latest dist/*.bin --clobber
           gh release upload firmware-latest dist/manifest.json --clobber
           gh release edit firmware-latest --notes "Built automatically from main at ${GITHUB_SHA}. The base app downloads it from here."
+
+  firmware-build-aio:
+    name: Firmware build (AIO collar)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/MESHTASTIC_VERSION') }}
+      # Meshtastic 2.8 pins this version; newer post-releases are rejected by its ESP32 platform.
+      - run: pip install platformio==6.2.0
+      - run: firmware/build.sh aio-collar
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # for the Meshtastic release lookup
+      # firmware-*.factory.bin is the whole flash image for a new board (write it at 0x0); firmware-*.bin is the
+      # app alone, for updates. The AIO build is not published to firmware-latest: the base app flashes Heltec
+      # collars from there.
+      - name: Collect the images
+        run: |
+          mkdir -p dist
+          cp firmware/.meshtastic/.pio/build/aio-collar/firmware-*.bin dist/
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aio-collar-firmware
+          path: dist/
+          if-no-files-found: error
 
   app-tests:
     name: Phone app tests

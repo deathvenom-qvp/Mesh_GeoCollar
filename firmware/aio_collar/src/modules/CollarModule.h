@@ -59,6 +59,7 @@ class CollarModule : public SinglePortModule, private concurrency::OSThread
     esp_timer_handle_t deadline = nullptr;
 
     bool authorised(const meshtastic_MeshPacket &mp) const;
+    void commandSeen();
     bool parse(const char *txt, Action &a, int &inten, int &dur) const;
     void reply(const meshtastic_MeshPacket &req, const char *txt);
     void armOn();

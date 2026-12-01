@@ -8,6 +8,7 @@ base/data/
 dist/
 firmware/test/applink_collar
 firmware/aio_collar/host_test/sim
+firmware/aio_collar/host_test/led_test
 
 # The companion app: installed packages and the built web part (npm run build)
 app/node_modules/

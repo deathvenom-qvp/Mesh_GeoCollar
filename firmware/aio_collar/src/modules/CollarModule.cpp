@@ -19,6 +19,7 @@
 
 #if defined(AIO_COLLAR)
 #include "CollarBattery.h"
+#include "CollarLed.h"
 #include "CollarModule.h"
 #include "MeshService.h"
 #include "NodeDB.h"
@@ -30,6 +31,15 @@
 CollarModule *collarModule;
 
 static const uint32_t ALLOWED[] = COLLAR_ALLOWED_NODES;
+
+// The nodes allowed to control the collar. For the status LED these are also "the base station".
+static bool allowedNode(uint32_t node)
+{
+    for (uint32_t n : ALLOWED)
+        if (n == node)
+            return true;
+    return false;
+}
 
 static bool hasWord(const char *hay, const char *word)
 {
@@ -91,6 +101,10 @@ CollarModule::CollarModule() : SinglePortModule("collar", meshtastic_PortNum_PRI
 
 bool CollarModule::wantPacket(const meshtastic_MeshPacket *p)
 {
+    // Meshtastic asks every module about each packet addressed to this node or broadcast, so this is where the
+    // status LED learns that the base station is in range (any packet from it counts, not just commands).
+    if (collarLed && allowedNode(p->from))
+        collarLed->baseHeard();
     return p->decoded.portnum == meshtastic_PortNum_PRIVATE_APP || p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
 }
 
@@ -98,10 +112,7 @@ bool CollarModule::authorised(const meshtastic_MeshPacket &mp) const
 {
     if (mp.to != nodeDB->getNodeNum())
         return false; // direct messages only, never channel broadcasts
-    for (uint32_t n : ALLOWED)
-        if (n == mp.from)
-            return true;
-    return false;
+    return allowedNode(mp.from);
 }
 
 bool CollarModule::parse(const char *txt, Action &a, int &inten, int &dur) const
@@ -166,10 +177,14 @@ ProcessMessage CollarModule::handleReceived(const meshtastic_MeshPacket &mp)
     if (!strncasecmp(txt[0] == '!' ? txt + 1 : txt, "batt", 4)) { // "!battery": one line of battery status
         if (!authorised(mp))
             return ProcessMessage::CONTINUE;
+        commandSeen();
         char packs[40], msg[96];
         CollarBattery::instance().describe(packs, sizeof(packs));
+        // The charge state comes from the chargers' ~CHG line (read by CollarLed); Meshtastic itself only
+        // knows "USB and a battery", because the firmware also uses that line to light the LED red.
+        bool charging = collarLed ? collarLed->charging() : powerStatus->getIsCharging();
         snprintf(msg, sizeof(msg), "collar: %s, %u%%%s", packs, (unsigned)powerStatus->getBatteryChargePercent(),
-                 powerStatus->getIsCharging() ? ", charging" : (powerStatus->getHasUSB() ? ", on USB" : ""));
+                 charging ? ", charging" : (powerStatus->getHasUSB() ? ", on USB" : ""));
         reply(mp, msg);
         return isText ? ProcessMessage::CONTINUE : ProcessMessage::STOP;
     }
@@ -181,6 +196,8 @@ ProcessMessage CollarModule::handleReceived(const meshtastic_MeshPacket &mp)
 
     if (a == Action::Stop) { // stop is always honoured, from anyone
         stop("remote stop");
+        if (authorised(mp))
+            commandSeen();
         reply(mp, "collar: stopped");
         return isText ? ProcessMessage::CONTINUE : ProcessMessage::STOP;
     }
@@ -188,6 +205,7 @@ ProcessMessage CollarModule::handleReceived(const meshtastic_MeshPacket &mp)
         LOG_WARN("Collar: command from %08x refused (not authorised)", mp.from);
         return ProcessMessage::CONTINUE;
     }
+    commandSeen();
     if (inten < 0)
         inten = 0;
     if (inten > COLLAR_MAX_INTENSITY)
@@ -204,6 +222,12 @@ ProcessMessage CollarModule::handleReceived(const meshtastic_MeshPacket &mp)
         reply(mp, msg);
     }
     return isText ? ProcessMessage::CONTINUE : ProcessMessage::STOP;
+}
+
+void CollarModule::commandSeen()
+{
+    if (collarLed)
+        collarLed->commandReceived(); // status LED: one quick cyan flash
 }
 
 void CollarModule::reply(const meshtastic_MeshPacket &req, const char *txt)
@@ -399,24 +423,22 @@ void variant_shutdown()
 {
     if (collarModule)
         collarModule->stop("deep sleep");
+    if (collarLed)
+        collarLed->off();
     for (uint8_t pin : {COLLAR_PIN_SHOCK_PULSE, COLLAR_PIN_SHOCK_ARM, COLLAR_PIN_VIBE, PIN_BUZZER}) {
         pinMode(pin, OUTPUT);
         digitalWrite(pin, LOW);
         pinMode(pin, INPUT);
     }
-#ifdef COLLAR_PIN_LED_B
     // v0.11 RGBW status LED: green/blue/white cathodes are active LOW, so drive them HIGH (off) before letting
-    // go; a floating cathode draws no current, so the LED stays dark in deep sleep. Red follows the chargers.
+    // go; a floating cathode draws no current, so the LED stays dark in deep sleep. IO12 lets go of the ~CHG
+    // line, so red only lights if a charger is charging (on USB the collar stays awake anyway).
     for (uint8_t pin : {COLLAR_PIN_LED_G, COLLAR_PIN_LED_B, COLLAR_PIN_LED_W}) {
         pinMode(pin, OUTPUT);
         digitalWrite(pin, COLLAR_LED_OFF);
         pinMode(pin, INPUT);
     }
-#else
-    pinMode(LED_POWER, OUTPUT);
-    digitalWrite(LED_POWER, LOW);
-    pinMode(LED_POWER, INPUT);
-#endif
+    pinMode(COLLAR_PIN_CHG_N, INPUT);
     pinMode(PIN_GPS_EN, INPUT); // R19 pulls the P-FET gate up: GPS power stays off
 }
 

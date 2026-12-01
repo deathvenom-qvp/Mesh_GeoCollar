@@ -11,14 +11,15 @@
 //   pin 19 IO42  status LED green  (LED_STAT, active LOW, 100R R15)
 //   pin 41 IO21  status LED blue   (LED_B,    active LOW, 100R R21)
 //   pin 33 IO13  status LED white  (LED_W,    active LOW, 100R R50)
-//                status LED red is hardware: ~CHG of both chargers through R7 1k (lit while charging),
-//                so the firmware cannot switch it
+//                status LED red: ~CHG of both chargers through R7 1k, so it lights by itself while charging.
+//                IO12 is on the same line, so the firmware can light red too (see IO12 below)
 //   pin 26 IO1   battery 1 divider (ADC1_CH0)            pin 27 IO2   battery 2 divider (ADC1_CH1)
 //   pin 23 IO45  charger 1 pause (HIGH = BQ24074 ~CE high = charging paused; R42 100k pull-down keeps the
 //                IO45 strap low at reset, so charging is on by default)
 //   pin 25 IO46  charger 2 pause (same; R45 100k pull-down)
 //   pin 31 IO11  USB present (VBUS divider, HIGH = external power)
-//   pin 32 IO12  ~CHG of both chargers, wired together (LOW = charging)
+//   pin 32 IO12  ~CHG of both chargers, wired together (LOW = charging; R8 100k pull-up). Also the red LED:
+//                the firmware pulls it low (open drain) to light red when not on USB, and reads it otherwise
 //   GPS (on the hat in v0.11, through the hat connector):
 //   pin  6 IO44  GPS TXD -> ESP RX (J9.7)                pin  7 IO43  ESP TX -> GPS RXD (J9.5, 1k series R20 on the hat)
 //   pin 34 IO14  GPS power P-FET gate on the hat (J8.8, LOW = GPS on)
@@ -43,13 +44,12 @@
 // ---------------------------------------------------------------- user interface
 #define BUTTON_PIN 0 // SW2 BOOT: hold ~5 s (beep, then let go) = deep sleep with radios off, press = wake.
                      // Held while power is applied (or while RESET is tapped) it selects the ROM bootloader.
-#define LED_POWER 42 // RGBW status LED, green channel
-#define LED_STATE_ON 0 // all three firmware-driven LED channels are active LOW (common anode)
-// The other two firmware-driven channels of the same LED. Colours and blink patterns are not written yet:
-// they wait for the indication scheme to be agreed.
-#define COLLAR_PIN_LED_G LED_POWER
-#define COLLAR_PIN_LED_B 21
-#define COLLAR_PIN_LED_W 13
+// RGBW status LED (common anode): CollarLed drives it with the agreed colours and patterns
+// (CollarLedPattern.h). LED_POWER is left undefined on purpose, so Meshtastic's own status LED code keeps off it.
+#define COLLAR_PIN_LED_G 42 // green, active LOW
+#define COLLAR_PIN_LED_B 21 // blue, active LOW
+#define COLLAR_PIN_LED_W 13 // white, active LOW
+#define COLLAR_PIN_CHG_N 12 // red, through the chargers' ~CHG line (open drain only, see below)
 #define COLLAR_LED_ON LOW
 #define COLLAR_LED_OFF HIGH
 #define PIN_BUZZER 40 // HAT_IO1: magnetic buzzer through a low-side MOSFET on the hat, ~2.7 kHz resonance
@@ -114,8 +114,9 @@
 #define ADC_MULTIPLIER 2.0 // 1:2 divider (trim with the "ADC multiplier override" setting)
 #define BATTERY_SENSE_SAMPLES 15
 #define EXT_PWR_DETECT 11 // HIGH when USB 5 V is present (VBUS divider)
-#define EXT_CHRG_DETECT 12 // ~CHG of both BQ24074 chargers (open drain, wired together, pull-up)
-#define EXT_CHRG_DETECT_VALUE LOW
+// IO12 (~CHG of both chargers) is not given to Meshtastic as EXT_CHRG_DETECT: the firmware pulls that line low to
+// light the LED red, and Meshtastic would read that as charging, and so as USB power. Meshtastic therefore counts
+// "USB and a battery" as charging; the LED and the !battery reply read the real charge state from IO12.
 
 // two batteries (CollarBattery)
 #define COLLAR_PIN_BAT1_ADC BATTERY_PIN // VBAT1 / 2

@@ -5,22 +5,33 @@ inside), USB-C, both chargers and battery plugs, the BOOT and RESET buttons, the
 header. The HAT carries the L76K GPS (moved there in v0.11), the shock stage, the vibration motor and the
 buzzer, and plugs onto the base through a keyed 2 x 8 connector (J8 female / J9 male on the base, J10 male /
 J11 female on the hat, so it only fits one way). One or two batteries (battery 2 is optional).
-Section 3 covers the battery handling, section 4 the button. Nothing here has run on hardware yet.
+Section 3 covers the battery handling, section 4 the button, section 5 the status LED. Nothing here has run on
+hardware yet.
 
-These files add the collar board to the Meshtastic firmware tree
-(https://github.com/meshtastic/firmware) and add a small module that gives the ESP32-S3
-OpenShock-style Shock / Vibrate / Sound / Stop control, so the board needs only one microcontroller.
+These files add the collar board to the Meshtastic firmware (https://github.com/meshtastic/firmware) and add a
+small module that gives the ESP32-S3 OpenShock-style Shock / Vibrate / Sound / Stop control, so the board needs
+only one microcontroller.
 
-## 1. Add the board
+## 1. Build and flash
 
-Copy `variants/esp32s3/aio_collar/` into the firmware repository under `variants/esp32s3/`.
-Build and flash:
+From the root of this repository (needs git, python3 and PlatformIO 6.2.0: `pip install platformio==6.2.0`):
 
 ```
-pio run -e aio-collar -t upload            # production (no display)
-pio run -e aio-collar-oled -t upload       # debug build with the SSD1306 on header J5
+firmware/build.sh aio-collar          # production (no display)
+firmware/build.sh aio-collar-oled     # debug build with the SSD1306 on header J5
 ```
 
+The script checks out Meshtastic (the newest release of the series in `firmware/MESHTASTIC_VERSION`), copies
+`variants/esp32s3/aio_collar/` into its `variants/esp32s3/` and `src/modules/` into
+`src/modules/optional/AioCollar/`, and builds. Meshtastic 2.8 and later pick up a module in
+`src/modules/optional/` by themselves (it calls `setupAioCollar()` from `AioCollar.h`), so no Meshtastic file is
+edited. The images end up in `firmware/.meshtastic/.pio/build/aio-collar/`: `firmware-*.factory.bin` is the whole
+flash for a new board (write it at 0x0), `firmware-*.bin` the app alone, for updates.
+
+GitHub builds the same firmware on every push and pull request (CI job "Firmware build (AIO collar)"); the two
+images are attached to each run as the artifact `aio-collar-firmware`.
+
+To flash from the checkout: `cd firmware/.meshtastic && pio run -e aio-collar -t upload`.
 The board uses the ESP32-S3 native USB port. If the port does not appear, hold the BOOT button
 (SW2, left edge, it is also the BOOT strap), tap RESET (SW1, right edge), release SW2 to enter the ROM
 bootloader, then upload again.
@@ -32,38 +43,28 @@ GPIO4, RF switch direction from DIO2, TCXO from DIO3 at 1.8 V; compare with Mesh
 which uses the same module, before the first build).
 GPS (on the hat): Quectel L76K on GPIO44 (ESP RX) / GPIO43 (ESP TX) at 9600 baud through the hat connector,
 power switch GPIO14 (active low). v0.11 has no GPS WAKEUP, PPS or reset line.
-Status LED (RGBW, common anode): green GPIO42, blue GPIO21, white GPIO13, all active low. Red is wired to the
-chargers' ~CHG line and lights by itself while charging. Colour patterns are not in this firmware yet.
+Status LED (RGBW, common anode): green GPIO42, blue GPIO21, white GPIO13, all active low; red through the
+chargers' ~CHG line, which GPIO12 can also pull low (section 5).
 Battery 1: GPIO1 through a 1:2 divider. Battery 2: GPIO2, same divider. Charger pause lines:
 GPIO45 (charger 1) and GPIO46 (charger 2), high = paused. USB present: GPIO11.
-Charging: GPIO12 (low = either charger is charging).
+Charging: GPIO12 (low = either charger is charging; the same line as the red LED).
 Hat lines: buzzer GPIO40, vibration motor GPIO39, shock ARM GPIO38, shock PULSE GPIO41, shock sense GPIO10.
 GPIO9 (the v0.10 spare hat line) is not connected in v0.11.
 
 In the app, set External Notification: "Output vibra" = GPIO 39, "Output buzzer" = GPIO 40 with
 "Use PWM buzzer" on, so message alerts can beep or buzz.
 
-## 2. Add the collar module (OpenShock-style control)
+## 2. The collar module (OpenShock-style control)
 
-1. Copy `src/modules/CollarModule.h` and `.cpp`, and `CollarBattery.h` and `.cpp`, into `src/modules/`.
-2. In `src/modules/Modules.cpp`, add near the other includes:
+The build in section 1 already includes it. Put the node numbers that may control the collar (the base station
+or your handheld) in the build flags, either in `variants/esp32s3/aio_collar/platformio.ini` or for one build:
 
-   ```cpp
-   #if defined(AIO_COLLAR)
-   #include "modules/CollarModule.h"
-   #endif
-   ```
+```
+PLATFORMIO_BUILD_FLAGS="-D 'COLLAR_ALLOWED_NODES={0xdeadbeef}'" firmware/build.sh aio-collar
+```
 
-   and inside `setupModules()`:
-
-   ```cpp
-   #if defined(AIO_COLLAR)
-       collarModule = new CollarModule();
-   #endif
-   ```
-3. Put the node numbers that may control the collar in the build flags of `platformio.ini`, for example
-   `-D 'COLLAR_ALLOWED_NODES={0xdeadbeef}'` (your handheld's node number). Optional limits:
-   `-D COLLAR_MAX_INTENSITY=60`, `-D COLLAR_SHOCK_BUDGET_MS=5000`, `-D COLLAR_WARN_BEFORE_SHOCK=1`.
+With no allowed nodes nobody can control the collar, and the status LED never sees a base station.
+Optional limits: `-D COLLAR_MAX_INTENSITY=60`, `-D COLLAR_SHOCK_BUDGET_MS=5000`, `-D COLLAR_WARN_BEFORE_SHOCK=1`.
 
 ### Commands
 
@@ -121,12 +122,14 @@ BQ24074 charger, and each charger feeds the shared supply rail through an ideal 
   are present, and derives one percentage from it as usual. With one battery it is simply that
   battery. The `!battery` command and the log show the individual voltages.
 
-To feed the unified value into Meshtastic's normal battery reporting, add this to `src/Power.cpp`:
+To feed the unified value into Meshtastic's normal battery reporting, add this to `src/Power.cpp` (in
+`firmware/.meshtastic/` after a first `firmware/build.sh aio-collar`; the script itself leaves Meshtastic's files
+alone, and the GitHub build does not have the hook):
 
 ```cpp
 // near the other includes
 #if defined(AIO_COLLAR)
-#include "modules/CollarBattery.h"
+#include "modules/optional/AioCollar/CollarBattery.h"
 #endif
 
 // first lines of AnalogBatteryLevel::getBattVoltage()
@@ -196,3 +199,38 @@ with two batteries. The 3.3 V regulator is the largest part (about 55 uA), then 
 chargers (4 uA each). That is about 3 mAh a day, so a full 900 mAh battery would last roughly 10 months
 asleep. To look after the cells, store them at about half charge and top them up every 3 months, or
 unplug the battery for longer storage.
+
+## 5. Status LED
+
+One RGBW LED (XL-5050RGBW, common anode) shows everything. The scheme agreed for v0.11, in
+`src/modules/CollarLedPattern.h`; when two apply, the higher row wins:
+
+| State | Colour | Pattern |
+|---|---|---|
+| Power on | White | one 1 s flash |
+| Charging | Amber | steady |
+| Full, USB still in | Green | steady |
+| Low battery (under 15 %) | Red | short blink every 5 s |
+| Linked to the base station | Blue | short blink every 10 s |
+| No base station heard for 10 min | Purple | double blink every 10 s |
+| Command received from the base | Cyan | one quick flash |
+| Button press | Green, yellow or red | battery level for 2 s |
+
+* Blinks are 50 ms, the command flash 150 ms, all at low brightness. On a button press the battery level is
+  green from 50 %, yellow from 15 % and red below that.
+* The base station is any node in `COLLAR_ALLOWED_NODES`; any packet heard from one of them counts. Until one
+  is heard the LED stays dark between other signs, and after 10 minutes without one it shows purple.
+* The command flash and the button's battery level show in the gaps of the blink patterns. On USB the steady
+  charging colours stay on, so they do not show there.
+* The power-on flash starts when the collar module starts, a few seconds after power is applied.
+* Red has no pin of its own: it hangs on the chargers' ~CHG line (R7 1k), so it lights by itself while a
+  battery charges, even before the firmware runs. GPIO12 is on the same line. The firmware lights red (for low
+  battery, purple and the button's yellow and red) by pulling GPIO12 low as an open-drain output, only when not
+  on USB, and reads the charge state from GPIO12 while it lets go of it. Because of that, GPIO12 is not given to
+  Meshtastic as its charge pin (`EXT_CHRG_DETECT`): Meshtastic would read a red blink as charging, and so as USB
+  power. Meshtastic counts "USB and a battery" as charging; the LED and the `!battery` reply use the real state.
+* Green, blue and white are dimmed with PWM at 10 kHz. The levels are `COLLAR_LED_LEVEL_*` in
+  `CollarLedPattern.h`: check amber, yellow and purple on the first board and adjust, because the green die is
+  much brighter than the red one at the same current.
+* With Meshtastic's power saving on, the LED goes dark during light sleep, so blinks can be missed then.
+* `host_test/led_test.cpp` checks every row and how they combine on a PC (`make -C host_test`).
