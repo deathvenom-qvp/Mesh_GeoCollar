@@ -1,0 +1,198 @@
+# Meshtastic firmware for the AIO GPS collar
+
+Board revision v0.11: two boards. The BASE carries the RAK3112 module (ESP32-S3 with the SX1262 LoRa radio
+inside), USB-C, both chargers and battery plugs, the BOOT and RESET buttons, the RGBW status LED and the screen
+header. The HAT carries the L76K GPS (moved there in v0.11), the shock stage, the vibration motor and the
+buzzer, and plugs onto the base through a keyed 2 x 8 connector (J8 female / J9 male on the base, J10 male /
+J11 female on the hat, so it only fits one way). One or two batteries (battery 2 is optional).
+Section 3 covers the battery handling, section 4 the button. Nothing here has run on hardware yet.
+
+These files add the collar board to the Meshtastic firmware tree
+(https://github.com/meshtastic/firmware) and add a small module that gives the ESP32-S3
+OpenShock-style Shock / Vibrate / Sound / Stop control, so the board needs only one microcontroller.
+
+## 1. Add the board
+
+Copy `variants/esp32s3/aio_collar/` into the firmware repository under `variants/esp32s3/`.
+Build and flash:
+
+```
+pio run -e aio-collar -t upload            # production (no display)
+pio run -e aio-collar-oled -t upload       # debug build with the SSD1306 on header J5
+```
+
+The board uses the ESP32-S3 native USB port. If the port does not appear, hold the BOOT button
+(SW2, left edge, it is also the BOOT strap), tap RESET (SW1, right edge), release SW2 to enter the ROM
+bootloader, then upload again.
+After boot, SW2 is the Meshtastic user button (`BUTTON_PIN 0`); section 4 covers its sleep use.
+
+Pin map: see the comment block at the top of `variant.h`.
+LoRa: SX1262 inside the RAK3112 (NSS 7, SCK 5, MOSI 6, MISO 3, RESET 8, BUSY 48, DIO1 47, RF switch power
+GPIO4, RF switch direction from DIO2, TCXO from DIO3 at 1.8 V; compare with Meshtastic's stock rak3312 variant,
+which uses the same module, before the first build).
+GPS (on the hat): Quectel L76K on GPIO44 (ESP RX) / GPIO43 (ESP TX) at 9600 baud through the hat connector,
+power switch GPIO14 (active low). v0.11 has no GPS WAKEUP, PPS or reset line.
+Status LED (RGBW, common anode): green GPIO42, blue GPIO21, white GPIO13, all active low. Red is wired to the
+chargers' ~CHG line and lights by itself while charging. Colour patterns are not in this firmware yet.
+Battery 1: GPIO1 through a 1:2 divider. Battery 2: GPIO2, same divider. Charger pause lines:
+GPIO45 (charger 1) and GPIO46 (charger 2), high = paused. USB present: GPIO11.
+Charging: GPIO12 (low = either charger is charging).
+Hat lines: buzzer GPIO40, vibration motor GPIO39, shock ARM GPIO38, shock PULSE GPIO41, shock sense GPIO10.
+GPIO9 (the v0.10 spare hat line) is not connected in v0.11.
+
+In the app, set External Notification: "Output vibra" = GPIO 39, "Output buzzer" = GPIO 40 with
+"Use PWM buzzer" on, so message alerts can beep or buzz.
+
+## 2. Add the collar module (OpenShock-style control)
+
+1. Copy `src/modules/CollarModule.h` and `.cpp`, and `CollarBattery.h` and `.cpp`, into `src/modules/`.
+2. In `src/modules/Modules.cpp`, add near the other includes:
+
+   ```cpp
+   #if defined(AIO_COLLAR)
+   #include "modules/CollarModule.h"
+   #endif
+   ```
+
+   and inside `setupModules()`:
+
+   ```cpp
+   #if defined(AIO_COLLAR)
+       collarModule = new CollarModule();
+   #endif
+   ```
+3. Put the node numbers that may control the collar in the build flags of `platformio.ini`, for example
+   `-D 'COLLAR_ALLOWED_NODES={0xdeadbeef}'` (your handheld's node number). Optional limits:
+   `-D COLLAR_MAX_INTENSITY=60`, `-D COLLAR_SHOCK_BUDGET_MS=5000`, `-D COLLAR_WARN_BEFORE_SHOCK=1`.
+
+### Commands
+
+Send a direct message to the collar node from an allowed node:
+
+| Message | Meaning |
+|---|---|
+| `!shock 30 1000` | static stimulation, intensity 30 of 100, 1000 ms |
+| `!vibrate 60 2000` | vibration motor, 60 %, 2 s |
+| `!sound 80 500` | beeper, 0.5 s |
+| `!stop` | stop everything (accepted from any node) |
+| `!battery` | one-line battery report, for example `collar: 2 batteries 3980/3950 mV, 78%` |
+
+The same text, or an OpenShock control object such as
+`{"type":"Shock","intensity":30,"duration":1000}`, can be sent on the PRIVATE_APP port (256), for
+example from a script that bridges OpenShock API controls into the mesh with the Meshtastic Python
+library. Intensity uses the OpenShock 0-100 scale and duration is clamped to 300-30000 ms.
+
+### Why not run the OpenShock firmware itself
+
+OpenShock is a complete ESP32 firmware that drives commercial collars through a 433 MHz transmitter.
+It cannot run at the same time as Meshtastic on one ESP32 (each is a whole firmware with its own
+radio, Wi-Fi and storage stack), and this board has no 433 MHz radio. So the collar uses
+OpenShock's control model (types, 0-100 intensity, duration limits, stop) inside Meshtastic, and
+drives its own beeper, vibration motor and shock stage directly.
+
+### Safety behaviour built into the module
+
+* Shock only on a direct message from an allowed node; channel broadcasts are ignored.
+* Optional warning tone before every shock (on by default).
+* Per-command cap of 30 s and a rolling budget (default 10 s of shock per 60 s).
+* Refuses to shock while USB power is present (the PCB also disarms in hardware).
+* Arming is checked on the sense input before pulses start, and disarming is checked after stop;
+  a fault latches until reboot.
+* An independent esp_timer deadline stops all outputs even if the module thread is late.
+
+The hardware limits stay in force whatever the firmware does: the stage only arms while GPIO38
+toggles, each pulse is limited to about 28 us by a one-shot (v0.5 values), and a 110 ohm feed
+resistor limits the average energy.
+
+## 3. One or two batteries (v0.5 and later boards)
+
+The board has two battery plugs: J2 (battery 1) and J7 (battery 2, optional). Each has its own
+BQ24074 charger, and each charger feeds the shared supply rail through an ideal diode.
+
+* **Charging:** on USB each battery charges on its own to 4.2 V, with its own current limit.
+* **Balancing:** done by the hardware. Off USB the fuller battery carries the load until the two
+  voltages meet, then they share. Neither battery can push current into the other.
+* **One or two:** `CollarBattery` works out which plugs really have a battery. Off USB an empty
+  plug reads 0 V. On USB a charger with nothing connected still shows about 4.2 V, so the code
+  pauses that charger for 3 seconds and watches whether the voltage holds (battery) or sags (empty).
+  The charger of an empty plug is left paused so it does not hunt, and is woken for 3 seconds once a
+  minute so that a battery whose protection circuit has opened can recover.
+* **Unified state:** Meshtastic gets one voltage, the capacity-weighted mean of the batteries that
+  are present, and derives one percentage from it as usual. With one battery it is simply that
+  battery. The `!battery` command and the log show the individual voltages.
+
+To feed the unified value into Meshtastic's normal battery reporting, add this to `src/Power.cpp`:
+
+```cpp
+// near the other includes
+#if defined(AIO_COLLAR)
+#include "modules/CollarBattery.h"
+#endif
+
+// first lines of AnalogBatteryLevel::getBattVoltage()
+#if defined(AIO_COLLAR)
+        return collarBatteryMv(); // one or two batteries as one value
+#endif
+```
+
+Without this hook everything still builds and runs, but the app shows battery 1 alone.
+
+If the two batteries have different capacities, set the weights in the build flags, for example
+`-D COLLAR_BAT1_MAH=1200 -D COLLAR_BAT2_MAH=600`. Equal batteries need nothing.
+
+Things to check on the bench, because none of this has run on the board:
+
+1. Battery 1 only, battery 2 only, both, and none, each off USB and on USB: `!battery` (or the
+   serial log) should show the right count within about 5 seconds of a change.
+2. Pull and re-plug battery 2 while on USB.
+3. The 2.5 V "present" threshold and the 150 mV sag limit (`CollarBattery.h`) against real readings.
+   The test relies on the BQ24074 letting its BAT pin fall when ~CE is high and nothing is
+   connected; that comes from the datasheet, not from a measurement.
+4. The percentage is voltage-based like every analog-sense Meshtastic board, so it reads high while
+   charging.
+
+The detection logic has been run on a PC against a simple model of the batteries and chargers
+(present, absent, pulled and re-plugged, on and off USB); all cases gave the right count.
+
+This module is an untested starting point. Build it, bench-test it with a resistor load in place of
+the electrodes, measure the output, and check the law where you live before using it on an animal.
+
+## 4. SLEEP/WAKE button (storing the collar)
+
+SW2 (BOOT) is a side-push switch (Alps SKRTLAE010) on GPIO0. On the v0.11 base board it sits on the
+same edge as the USB-C socket, about 24 mm along from the socket centre (30 mm on v0.10, before the
+boards were shortened), with its plunger pointing out
+through the side of the enclosure like the USB port. The RESET button (SW1, same switch type) is on the
+opposite edge. It uses Meshtastic's own long-press shutdown,
+so the firmware needs no extra button code:
+
+| Action | Result |
+|---|---|
+| Hold about 5 s until it beeps, then let go | Shutdown tones, then deep sleep: LoRa radio asleep, GPS unpowered, Wi-Fi and Bluetooth off, motor, buzzer and shock stage off. Ignored in the first 30 s after a start. |
+| Press while asleep | Wakes up: the collar restarts and rejoins the mesh. |
+| Hold while the battery or USB is connected | ROM bootloader for flashing (GPIO0 is the BOOT strap). A press while asleep does not do this. |
+
+`variant_shutdown()` at the end of `CollarModule.cpp` runs just before the chip sleeps. It stops the
+collar module and releases the output pins; in sleep the board's resistors hold everything off
+(100k pull-downs on the buzzer and motor MOSFET gates, 100k pull-up on the GPS power switch, and the
+shock stage cannot arm without the GPIO38 square wave). If your Meshtastic version has no
+`variant_shutdown()` hook, delete that function: the hardware still holds everything off.
+
+Other presses, as Meshtastic handles them on a board without a screen (check against the version you
+build; the button handling has changed between releases): two presses send the position, three presses
+turn the GPS on or off. Because the dog can press the button too, turn the triple press off in the app:
+Settings, Device, "Disable triple-click".
+
+Mechanical advice: the switch stem ends at the board edge (0.25 mm proud of it), behind the front of
+the USB-C socket (check the v0.11 3D model for the exact offset), so the side wall needs a short plunger or a moulded
+silicone button that reaches it (travel 0.2 mm, 1.6 N). Seal it (silicone boot or O-ring) so the
+waterproof USB socket still means something. Keep the outside of the button flush or slightly recessed,
+with a raised lip around it, so a deliberate fingertip press works but a dog lying on the collar cannot
+hold it for 5 s. It is far enough from the USB-C socket that a cable does not block it.
+
+Sleep current (estimate from datasheet typical values, measure it on the first board): about 0.12 mA
+with two batteries. The 3.3 V regulator is the largest part (about 55 uA), then the two battery dividers
+(about 9 uA each), the ESP32-S3 module (about 10 to 20 uA), the two ideal diodes (7 uA each) and the two
+chargers (4 uA each). That is about 3 mAh a day, so a full 900 mAh battery would last roughly 10 months
+asleep. To look after the cells, store them at about half charge and top them up every 3 months, or
+unplug the battery for longer storage.
