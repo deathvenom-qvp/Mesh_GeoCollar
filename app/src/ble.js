@@ -77,7 +77,7 @@ function scanFor(collar, rejected, onCancel) {
     // collar while this scan runs, and from then on the collar no longer advertises.
     const lookConnected = () => connectedCollar(collar, rejected).then(id => { if (id) finish(resolve, id); });
     poll = setInterval(lookConnected, CONNECTED_EVERY_MS);
-    log('ble', `scanning for node ${collar.node} (name "${collar.bleName || ''}_${collar.node.slice(-4)}"`
+    log('ble', `scanning for node ${collar.node} (short name "${collar.bleName || ''}"`
       + `${collar.dog ? `, or "${collar.dog} is lost"` : ''}${collar.deviceId ? `, or address ${collar.deviceId}` : ''})`
       + (rejected.size ? `, skipping ${[...rejected].join(', ')}` : ''));
     // No service filter: while the lost beacon is on, the collar advertises the dog's name

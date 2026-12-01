@@ -14,7 +14,9 @@ lost dog, and collar firmware.
 - A Meshtastic node for the base station (any board running stock Meshtastic), either plugged
   into the Home Assistant machine by USB or on your network over Wi-Fi or Ethernet.
 - One or more collars running the GeoCollar firmware, on the same Meshtastic channel settings
-  as the base node.
+  as the base node. The base flashes Heltec Wireless Trackers itself. An AIO collar is flashed by
+  hand from its CI build (see [firmware/aio_collar/README.md](https://github.com/deathvenom-qvp/Mesh_GeoCollar/tree/main/firmware/aio_collar)) and then set up from the
+  base with **Set up only**.
 
 ## Setting up the base radio
 
@@ -35,7 +37,10 @@ a data cable. It is powered, needs no Wi-Fi setup, and keeps working if Wi-Fi dr
 network instead when the Home Assistant machine sits somewhere with poor radio range (a basement or
 a rack): put the radio by a window or in the attic on Wi-Fi or Ethernet (port 4403, Meshtastic's
 network API, which is on whenever Wi-Fi or Ethernet is enabled). On ESP32 boards, turning on Wi-Fi
-turns off Bluetooth, so you configure the node over the network from then on.
+turns off Bluetooth, so you configure the node over the network from then on. Meshtastic also
+turns Bluetooth off on ESP32 boards while a program is connected by USB, as the base is, so collars
+can use an ESP32 base radio as their home anchor in neither case: use an nRF52 radio (such as a
+RAK4631 or T-Echo) as the base, or a beacon.
 
 Once connected, click the radio badge at the top of the page (or open the **Settings** tab) to
 see, under **Base radio**, the radio's node, firmware, region, preset and channel, and any problem
@@ -126,8 +131,9 @@ primary channel), it shows on the Collars tab as **New**, with an **Add** button
 that says hello hasn't heard from the base yet; the base answers it, and it starts reporting.
 
 **How to tell it runs GeoCollar.** A freshly installed collar names itself **GeoCollar** and the
-last four characters of its node ID (for example "GeoCollar c3d4") until the base names it after
-the dog; otherwise it looks like stock Meshtastic (same version number) in the Meshtastic app. Its
+last four hex digits of its MAC address (for example "GeoCollar c3d4"; on a fresh install that is
+also the end of its node ID, which Meshtastic 2.8 changes during setup, as below) until the base
+names it after the dog; otherwise it looks like stock Meshtastic (same version number) in the Meshtastic app. Its
 serial log says "GeoCollar: ready" at start. A fresh install has no LoRa region, so it can't
 transmit anything until it is set up: use **Set up only** (or set the region and the base's key by
 hand). Until a collar reports, its panel says what it is waiting for.
@@ -222,8 +228,8 @@ The **Log** tab lists every report the base has heard from a collar: the time, t
 the number of satellites. Pick the collar and how far back to look: the last hour, 24 hours,
 7 days, or everything. The newest report is at the top, and new ones are added as they come in.
 A report made without a GPS fix says **No GPS fix** and has no position, one whose fix had fewer
-than 12 satellites says **Fix ignored**, and one from a collar at home with its GPS
-off says **Home, GPS off** (its position would only repeat the last fix). **See the log**, next to
+than 12 satellites says **Fix ignored (N satellites)**, and one from a collar at home with its GPS
+off says **GPS off** (its position would only repeat the last fix). **See the log**, next to
 Clear path, opens the Log tab on the selected collar.
 
 The map beside the table has a point for each position, joined in the order they came and
@@ -300,6 +306,10 @@ public channel (LongFast with the default key) on the collar, at least as a seco
 Without a public channel, the message goes on your primary channel and only your own nodes can
 read it. Your phone number goes out in the clear to anyone nearby, which is the point.
 
+When the base hears that a collar has gone into lost mode, Home Assistant shows a notification,
+once each time the dog gets lost. In Docker there is nowhere to show it: the base only writes a
+warning to its log.
+
 ## The phone app
 
 The GeoCollar phone app (Android and iOS) shows where each dog is in two ways: from this base,
@@ -320,8 +330,8 @@ To link a phone:
    panel says "Waiting for Rex to confirm" until that collar has it, then "Rex has this list".
    The app says so too if it reaches the collar first.
 4. The first time the phone connects to a collar, it asks for that collar's Bluetooth PIN. For a
-   collar you locked to the base that is the PIN in the collar's panel, and the app shows it.
-   Otherwise it is the code on the collar's screen, or 123456 on a collar without one.
+   collar set up from the base that is the PIN in the collar's panel, and the app shows it.
+   On a collar set up by hand it is the code on the collar's screen, or 123456 on a collar without one.
 
 A collar you add to the base later trusts every linked phone at once, and the app lists it the
 next time it reaches the base. (A phone linked by base 0.19.7 to 0.19.9 is listed as "Bluetooth
@@ -460,7 +470,7 @@ collar** (in the Fences section), then **Send to collar**.
    the bands lie outside its line.
 6. Press **Send to collar**. The page shows when the collar reports the new fence version.
 
-**GPS accuracy.** The collar's UC6580 receiver is rated at 1.5 m (RMS) in open sky. On a dog,
+**GPS accuracy.** The collar's GPS (the Heltec Tracker's UC6580 is rated 1.5 m RMS) does best in open sky. On a dog,
 near buildings and under trees, expect 2 to 5 m, and the occasional jump of 10 m or more. Make
 each band at least 3 m wide, and draw the line a few metres inside anything that really matters,
 such as a road. The collar ignores fixes with poor satellite geometry, and a single jump into a
@@ -519,7 +529,9 @@ app.
 an automatic check finds newer firmware for one of your collars, Home Assistant shows a
 notification, once per new firmware.
 
-**Flash a collar** over USB, one of two ways:
+**Flash a collar** over USB, one of two ways. The flash buttons are for Heltec Wireless Trackers
+only, and refuse a collar with another size of flash memory. An AIO collar is flashed by hand from
+its CI build (see [firmware/aio_collar/README.md](https://github.com/deathvenom-qvp/Mesh_GeoCollar/tree/main/firmware/aio_collar)); then use **Set up only** here.
 
 - **USB on base**: plug the collar into the Home Assistant machine, pick its port and press
   **Flash firmware**. The base station's own radio port is greyed out. If the collar's port is
@@ -555,8 +567,9 @@ that an older version left in update mode says so in its panel; flash it over US
   managed mode. The collar then refuses settings changes from Bluetooth, USB and the network
   too, so only your base can change it. The only way round it is a full install over USB, which
   erases the collar, keys and all. Pick your base's channels before setting collars up; a locked
-  collar keeps the ones it was given until it is reinstalled. Locking also gives the collar a
-  random Bluetooth PIN, shown in its panel.
+  collar keeps the ones it was given until it is reinstalled.
+- Setup from the base gives every collar a random Bluetooth PIN, shown in its panel, whether or
+  not you lock it.
 - Every command carries a sequence number and every fence set a version, and the collar refuses
   old ones, so recorded radio packets cannot be played back to it. From collar firmware 0.16.0
   the dog's name, your contact details and the report rate are numbered the same way, and sending
@@ -575,8 +588,16 @@ that an older version left in update mode says so in its panel; flash it over US
   bound to the operation and to the phone, dated, and refused if seen before. A phone can read the
   collars' names and last reports and pass on a report from a collar it is connected to; it cannot
   change anything on the base. Removing the phone deletes its key.
-- The collar's hardware switch (if you fitted one) turns off every correction, including a beep,
-  vibration or shock you send from the page.
+- The base radio speaks for the base: anything that can send through it can command the collars,
+  shock included. If its Bluetooth is on with no PIN or Meshtastic's default PIN 123456, anyone
+  nearby who pairs a phone with it can, and the **Base radio** card says so. In the Meshtastic app
+  (Settings > Bluetooth) set a fixed PIN of your own, or turn Bluetooth off if no home anchor uses
+  the base radio. The base does not change this for you. A base radio on the network has
+  Meshtastic's network API on port 4403 with no password: anything that reaches that port can
+  drive the collars, so keep it on a network you trust, or use USB.
+- The collar's hardware switch (if you fitted one) turns off every correction, including a beep
+  or vibration you send from the page, and a shock sent through the base's API (the page has no
+  shock button, only the switch that turns shock on or off).
 - The page has no login of its own. So that another website open in your browser cannot send
   commands to the base behind your back, the base refuses any change that comes from a page other
   than its own, and it answers only when opened by a local address: an IP address, `localhost`, a

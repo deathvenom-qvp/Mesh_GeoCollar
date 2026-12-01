@@ -248,6 +248,22 @@ def test_shock_switch_needs_confirmation(tmp_path):
     assert client.get("/api/collars").json()["!a1b2c3d4"]["shock_level"] == 12
     assert client.post(url, json={"action": "shock_off"}).status_code == 200
     assert link.sent[-1][1] == protocol.encode_command(protocol.CommandAction.SHOCK_OFF)
+    # A single shock (API only) is held to the same levels. The collar refuses it outside the bands.
+    for level in (0, protocol.MAX_SHOCK_LEVEL + 1, 99):
+        assert client.post(url, json={"action": "shock", "intensity": level}).status_code == 400, level
+    # Only to a dog the collar last said is inside or in the warning band: the base does not pass
+    # one on to a dog past the line or lost (collar firmware before 0.20 would play it).
+    sent = len(link.sent)
+    for state in (None, "OUTSIDE", "LOST", "NO_FENCE"):
+        if state:
+            client.app.state.on_status("!a1b2c3d4", {**GOOD, "state": state})
+            sent = len(link.sent)
+        assert client.post(url, json={"action": "shock", "intensity": 5}).status_code == 409, state
+        assert len(link.sent) == sent
+    for state in ("INSIDE", "WARNING"):
+        client.app.state.on_status("!a1b2c3d4", {**GOOD, "state": state})
+        assert client.post(url, json={"action": "shock", "intensity": 5}).status_code == 200
+        assert link.sent[-1][1] == protocol.encode_command(protocol.CommandAction.SHOCK, 5)
 
 
 def test_simulated_shock_switch(tmp_path):
@@ -327,6 +343,91 @@ def test_a_collar_whose_key_the_radio_lacks_is_asked_for_it(tmp_path):
     link.radio_keys["!a1b2c3d4"] = "a2V5"
     st.on_status("!a1b2c3d4", {"state": "NO_FENCE", "lat": 0, "lon": 0, "pki": True, "sender_key": "a2V5"})
     assert "send_error" not in client.get("/api/collars").json()["!a1b2c3d4"]
+
+
+def test_name_and_settings_go_again_after_a_failed_send(tmp_path, monkeypatch):
+    # The radio says a message to the collar failed (out of range, say), but not which one.
+    client, link = make(tmp_path)
+    client.post("/api/collars", json={"node_id": "!a1b2c3d4", "name": "Rex"})
+    now = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    st = client.app.state
+    st.on_status("!a1b2c3d4", GOOD)
+    link.sent.clear()
+    st.on_status("!a1b2c3d4", GOOD)
+    assert link.sent == []  # both arrived, as far as the base knows
+    st.on_send_error("!a1b2c3d4", "MAX_RETRANSMIT")
+    st.on_status("!a1b2c3d4", GOOD)
+    both = [("!a1b2c3d4", protocol.encode_owner("Rex", "", "")), ("!a1b2c3d4", protocol.encode_config(0))]
+    assert link.sent == both
+
+    # A lost collar out of reach: it reports every 30 s, and every send to it fails. The two go
+    # again 1, 2, 4... minutes apart, not after every report.
+    tries = []
+    for _ in range(30):  # 15 minutes
+        link.sent.clear()
+        st.on_send_error("!a1b2c3d4", "MAX_RETRANSMIT")
+        now[0] += 30
+        st.on_status("!a1b2c3d4", {**GOOD, "state": "LOST"})
+        if link.sent:
+            assert link.sent == both
+            tries.append(now[0])
+    assert [round(b - a) for a, b in zip(tries, tries[1:])] == [120, 240, 480]
+    # Through again: once a report finds nothing to send, the next failure is answered at once.
+    link.sent.clear()
+    now[0] += 3600
+    st.on_status("!a1b2c3d4", GOOD)
+    assert link.sent == [] and "resend" not in client.get("/api/collars").json()["!a1b2c3d4"]
+    st.on_send_error("!a1b2c3d4", "MAX_RETRANSMIT")
+    st.on_status("!a1b2c3d4", GOOD)
+    assert link.sent == both
+
+
+def test_the_owner_is_told_once_when_a_dog_is_lost(tmp_path, monkeypatch):
+    from geocollar_base import firmware as fw
+
+    told = []
+    monkeypatch.setattr(fw, "notify_home_assistant", lambda title, message, nid: told.append((title, nid)) or True)
+    client, _ = make(tmp_path)
+    client.post("/api/collars", json={"node_id": "!a1b2c3d4", "name": "Rex"})
+    on_status = client.app.state.on_status
+    on_status("!a1b2c3d4", {**GOOD, "state": "OUTSIDE"})
+    assert told == []
+    lost = {**GOOD, "state": "LOST", "msg_type": "BREACH"}
+    on_status("!a1b2c3d4", lost)
+    on_status("!a1b2c3d4", lost)  # a lost collar repeats it every 30 s
+    assert told == [("GeoCollar: Rex is lost", "geocollar_lost_a1b2c3d4")]
+    entries = client.get("/api/collars/!a1b2c3d4/log").json()["entries"]
+    assert entries[-2]["alerted"] is True and "alerted" not in entries[-1]
+    # Home, then lost again: told again. Outside Home Assistant nothing can show it, and the log says so, once.
+    on_status("!a1b2c3d4", GOOD)
+    monkeypatch.setattr(fw, "notify_home_assistant", lambda *a: False)
+    on_status("!a1b2c3d4", lost)
+    on_status("!a1b2c3d4", lost)
+    entries = client.get("/api/collars/!a1b2c3d4/log").json()["entries"]
+    assert entries[-2]["alerted"] is False and "alerted" not in entries[-1]
+    # In Home Assistant an alert that did not get through (Home Assistant restarting) goes with the next report.
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "t")
+    on_status("!a1b2c3d4", GOOD)
+    answers = [False, True]
+    monkeypatch.setattr(fw, "notify_home_assistant", lambda *a: told.append(a[2]) or answers.pop(0))
+    told.clear()
+    for _ in range(3):
+        on_status("!a1b2c3d4", lost)
+    assert told == ["geocollar_lost_a1b2c3d4"] * 2
+    assert [e.get("alerted") for e in client.get("/api/collars/!a1b2c3d4/log").json()["entries"][-3:]] == [False, True, None]
+
+
+def test_phones_find_a_collar_by_the_short_name_the_radio_heard(tmp_path):
+    client, link = make(tmp_path)
+    client.post("/api/collars", json={"node_id": "!a1b2c3d4", "name": "Rex"})
+    client.post("/api/collars", json={"node_id": "!0badf00d"})
+    # Unnamed, Meshtastic 2.8 calls it after the end of its MAC address ("Meshtastic_1a2b"). Rex is
+    # named after the dog, which the radio has not heard yet.
+    names = {"!0badf00d": "1a2b"}
+    link.short_name = lambda node_id: names.get(node_id, "")
+    code, _ = enrolled(client, client.post("/api/phones", json={}).json()["code"])
+    assert {c["node_id"]: c["ble_name"] for c in code["collars"]} == {"!0badf00d": "1a2b", "!a1b2c3d4": "REX"}
 
 
 def test_setup_gives_the_radio_the_collars_key(tmp_path, monkeypatch):
@@ -1040,7 +1141,18 @@ def test_home_anchor_is_sent_to_collars_and_checked(tmp_path):
     client.app.state.on_status("!a1b2c3d4", {**GOOD, "numbered": True})
     assert len(link.anchors) == n
     client.put("/api/home-anchor", json={"kind": "base", "rssi": -75})
-    assert link.anchors[-1].kind == protocol.AnchorKind.BASE_RADIO
+    assert link.anchors[-1] == protocol.HomeAnchor(protocol.AnchorKind.BASE_RADIO, "", -75)
+    # With the radio's MAC address once known: the collar finds the radio by its end. A collar
+    # already sent the anchor without it gets it again with its next report.
+    link.base_mac = lambda: "34:85:18:AB:CD:01"
+    client.app.state.on_status("!a1b2c3d4", {**GOOD, "numbered": True})
+    assert link.anchors[-1] == protocol.HomeAnchor(protocol.AnchorKind.BASE_RADIO, "34:85:18:AB:CD:01", -75)
+    # An ESP32 base radio has its Bluetooth off while the base uses it by USB (Meshtastic's serial
+    # API); an nRF52 one keeps it on.
+    link.base_info = lambda: {"connection": "USB /dev/ttyACM0", "has_wifi": True, "bluetooth": True}
+    assert any("ESP32" in w for w in client.get("/api/home-anchor").json()["warnings"])
+    link.base_info = lambda: {"connection": "USB /dev/ttyACM0", "has_wifi": False, "bluetooth": True}
+    assert not any("ESP32" in w for w in client.get("/api/home-anchor").json()["warnings"])
     # The report interval goes with it, and the anchor with the interval.
     client.patch("/api/collars/!a1b2c3d4", json={"report_s": 300})
     assert link.anchors[-1].kind == protocol.AnchorKind.BASE_RADIO
@@ -1171,9 +1283,10 @@ def test_phone_api_refuses_a_huge_chunked_body(tmp_path):
     phone = TestClient(client.app.state.phone_app)
     r = phone.post(papi.PREFIX + "/collars", content=(b"x" * 4096 for _ in range(100)),
                    headers={"content-type": "application/json"})
-    assert r.status_code == 413
-    assert client.post(papi.PREFIX + "/collars", content=(b"x" * 4096 for _ in range(100)),
-                       headers={"content-type": "application/json"}).status_code in (400, 413)
+    assert r.status_code == 413 and r.json()["code"] == "too_large"  # the API's own error, as documented
+    r = client.post(papi.PREFIX + "/collars", content=(b"x" * 4096 for _ in range(100)),
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 413 and r.json()["code"] == "too_large"
 
 
 def test_page_answers_only_by_a_local_name(tmp_path):

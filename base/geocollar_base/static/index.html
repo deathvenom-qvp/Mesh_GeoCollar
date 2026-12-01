@@ -630,8 +630,9 @@
     <form id="homeForm">
       <div class="anchorKinds" role="radiogroup" aria-label="What the collar listens for">
         <label><input type="radio" name="anchorKind" value="off"> <span>Off: the GPS stays on</span></label>
-        <label><input type="radio" name="anchorKind" value="base"> <span>The base station's radio. It must be
-          connected by USB (not Wi-Fi) with Bluetooth on, and no phone connected to it over Bluetooth.</span></label>
+        <label><input type="radio" name="anchorKind" value="base"> <span>The base station's radio. It must be an
+          nRF52 radio (such as a RAK4631 or T-Echo: an ESP32 radio turns Bluetooth off while the base is connected
+          to it), connected by USB with Bluetooth on, and no phone connected to it over Bluetooth.</span></label>
         <label><input type="radio" name="anchorKind" value="beacon"> <span>A Bluetooth beacon (any iBeacon or
           Eddystone tag, or a spare radio), by its Bluetooth address.</span></label>
       </div>
@@ -694,6 +695,7 @@
     </div>
     <div>
       <h2>Flash a collar</h2>
+      <div class="muted" id="fwBoard"></div>
       <div class="segmented" id="fwMethod" role="group" aria-label="How to flash">
         <button type="button" data-m="usb">USB on base</button>
         <button type="button" data-m="web">USB on this computer</button>
@@ -1819,7 +1821,7 @@ function renderShock(c) {
   const s = c.status, on = !!(s && s.shock_enabled);
   const level = c.shock_level || (c.sim && c.sim.shock_level);
   $('shockState').replaceChildren(el('b', {}, 'Shock: '), !s ? 'unknown until the collar reports'
-    : on ? `on${level ? `, level ${level}` : ''}` : 'off');
+    : on ? `on${level ? `, level ${level} (as last sent)` : ''}` : 'off');
   $('shockToggle').textContent = on ? 'Turn shock off' : 'Turn shock on…';
   $('shockToggle').className = on ? '' : 'link';
   $('shockToggle').hidden = !$('shockConfirm').hidden;
@@ -2371,6 +2373,12 @@ function renderFw() {
   $('fwNewNameRow').hidden = !!$('fwCollar').value;
   $('fwSetupOnly').disabled = busy || !fw.ports.some(p => p.device === $('fwPort').value && !p.in_use);
   const picked = fwSel && fw.builds.find(b => b.id === fwSel);
+  // Only Heltec Wireless Tracker builds are published; an AIO collar is flashed by hand, then set up here.
+  const board = picked ? picked.board : u.latest ? u.latest.board : fw.builds[0]?.board;
+  $('fwBoard').replaceChildren(board ? `Firmware for: ${board}. ` : '',
+    'Flash is for Heltec Wireless Trackers only. Flash an AIO collar by hand (see ',
+    el('a', { href: 'https://github.com/deathvenom-qvp/Mesh_GeoCollar/tree/main/firmware/aio_collar', target: '_blank', rel: 'noopener' }, 'its README'),
+    '), then use Set up only.');
   $('fwModeNote').textContent = (picked ? `Flashes build ${shortCommit(picked.geocollar_commit)}, picked under Advanced, not the latest. ` : '')
     + ($('fwMode').value === 'full'
       ? 'Erases the collar, including its settings, keys and fences. Use this for a new collar; set it up again afterwards.'
@@ -2499,7 +2507,19 @@ $('fwWebGo').onclick = async () => {
       const b = (mac.match(/[0-9a-f]{2}/gi) || []);
       if (b.length === 6) { foundId = '!' + b.slice(2).join('').toLowerCase(); logLine(`Meshtastic node ${foundId}`); }
     } catch { /* not fatal: the collar can still be added by hand */ }
-    if (!/ESP32-S3/i.test(chip)) throw new Error(`this firmware is for an ESP32-S3, but the device is ${chip}`);
+    // Refused: the chip is in its loader, where the collar does nothing. Start its own firmware again.
+    const refuse = async msg => {
+      try { await loader.after('hard_reset'); } catch { /* the message says to press RST */ }
+      throw new Error(msg + ' If the collar does not restart, press its RST button once.');
+    };
+    if (!/ESP32-S3/i.test(chip)) await refuse(`this firmware is for an ESP32-S3, but the device is ${chip}.`);
+    // The same check as the base's (firmware.check_board): a Heltec image on an AIO collar drives its shock pins.
+    const kb = await loader.getFlashSize(), want = m.flash_size || (/^heltec/.test(m.board || '') ? 8 << 20 : 0);
+    if (!kb) await refuse('could not read the collar\'s flash size, so nothing was written.');
+    logLine(`Flash size: ${kb / 1024} MB`);
+    if (want && kb * 1024 !== want) await refuse(kb === 16384
+      ? 'This looks like an AIO collar (16 MB flash). The base only has Heltec Wireless Tracker firmware: flash AIO collars by hand (see firmware/aio_collar/README.md), then use Set up here.'
+      : `the collar has ${kb / 1024} MB of flash, but this firmware is for ${m.board || 'another board'} (${want >> 20} MB), so nothing was written.`);
     job.step = mode === 'full' ? 'Erasing and writing' : 'Writing'; job.progress = 0; renderJob(job);
     await loader.writeFlash({
       fileArray: files.map(f => ({ data: loader.ui8ToBstr(f.bytes), address: f.address })),
@@ -3170,7 +3190,7 @@ $('parcelClear').onclick = async () => {
 loadParcels();
 
 function renderGpsNote() {
-  $('gpsNote').replaceChildren(el('b', {}, 'GPS accuracy:'), ` the collar's UC6580 receiver is rated ${len(1.5, 1)} (RMS) in open sky. On a dog,
+  $('gpsNote').replaceChildren(el('b', {}, 'GPS accuracy:'), ` the collar's GPS (the Heltec Tracker's UC6580 is rated ${len(1.5, 1)} RMS) does best in open sky. On a dog,
     near buildings or under trees, expect ${isFt() ? '7 to 16 ft' : '2 to 5 m'}, with the odd jump of ${len(10)} or more. Keep each band at least
     ${len(GPS_MIN_BAND_M)} wide, and draw the line a few ${isFt() ? 'yards' : 'metres'} inside anything that really matters, such as a road.`,
     isFt() ? ' Band widths are kept in whole metres, so feet round to the nearest 3 ft.' : '');
@@ -3307,7 +3327,7 @@ function renderLog() {
     if (logDay(e.t) !== day) { day = logDay(e.t); rows.push(el('tr', { class: 'day' }, el('th', { colspan: 5, scope: 'colgroup' }, day))); }
     rows.push(el('tr', { class: (hasPos(e) ? 'pt' : 'nofix') + (e.k === logPicked ? ' picked' : ''), 'data-k': e.k },
       el('td', {}, logTime(e.t)),
-      el('td', {}, hasPos(e) ? logPos(e) : e.home ? 'GPS off' : e.sats ? `Fix ignored (${e.sats} satellites)` : 'No GPS fix'),
+      el('td', {}, hasPos(e) ? logPos(e) : e.home ? 'GPS off' : e.sats && e.sats < MIN_SATS ? `Fix ignored (${e.sats} satellites)` : 'No GPS fix'),
       el('td', {}, el('span', { class: `dot st-${shownState(e)}` }), stateLabel(shownState(e))),
       el('td', {}, logBat(e)),
       el('td', {}, e.sats != null ? String(e.sats) : '')));
@@ -3463,9 +3483,9 @@ function showTab(name, scrollTo) {
   $('mapMain').hidden = tab !== 'collars';
   $('logMain').hidden = tab !== 'log';
   if (tab === 'collars') map.invalidateSize(); // the map was hidden: let Leaflet measure it again
-  if (tab === 'settings') loadAccess(); // Home Assistant's URL may have changed
+  if (tab === 'settings') { loadAccess(); fwRefresh(); } // Home Assistant's URL and the USB ports may have changed
   else if (tab === 'log') openLog();
-  else { fwRefresh(); loadHomeAnchor(true); }
+  else loadHomeAnchor(true);
   const target = scrollTo && $(scrollTo);
   if (target) target.scrollIntoView({ block: 'start' });
   else $(tabView[tab]).scrollTop = 0;

@@ -181,6 +181,14 @@ class FenceEngine
     /// Manual override from the base: leave Lost and re-arm.
     void clearLost();
 
+    /// A shock the owner asked for by hand. Allowed only while the dog is inside the fences
+    /// (Inside or Warning) with corrections and shock on, and under the same per-breach and
+    /// per-hour caps as the fence's own shocks, which it counts towards. Inside also has to be
+    /// known: a good fix since the fences were set or lost mode was cleared (both, and a restart,
+    /// take the dog as inside without one), or atHome, near the home anchor. Returns the level to
+    /// use (capped at maxShockLevel), or 0 when the collar must not shock.
+    uint8_t manualShock(uint8_t level, uint32_t nowMs, bool atHome = false);
+
     /// Whether a fix is good enough to use at all: a position, PDOP no worse than maxPdopX100,
     /// and at least minSats satellites. The caller keeps a position only if it is.
     bool fixIsGood(const Fix &fix) const;
@@ -209,6 +217,7 @@ class FenceEngine
     FenceSet fences_;
     Settings settings_;
     CollarState state_ = CollarState::NoFence;
+    bool located_ = false; // a good fix has placed the dog since the fences were set or lost mode was cleared
     uint8_t outsideCount_ = 0;
     uint8_t rearmCount_ = 0;
     uint8_t shocksThisBreach_ = 0;
@@ -350,13 +359,13 @@ size_t beaconText(const char *dog, const char *owner, const char *phone, int32_t
 enum class AnchorKind : uint8_t {
     None = 0,
     Beacon = 1,    // a Bluetooth beacon, known by its address
-    BaseRadio = 2, // the base station's Meshtastic radio, known by its Bluetooth name ("..._1a2b")
+    BaseRadio = 2, // the base station's Meshtastic radio, known by its Bluetooth name ("..._1a2b", the end of its MAC)
 };
 
 /// The anchor the base chose. A reading of its signal at least rssiDbm strong counts as near.
 struct HomeAnchor {
     AnchorKind kind = AnchorKind::None;
-    uint8_t address[6] = {}; // Beacon: its address as written, most significant byte first
+    uint8_t address[6] = {}; // Beacon: its address; BaseRadio: its MAC (or zeros); most significant byte first
     int8_t rssiDbm = -70;
 };
 constexpr int8_t kMinAnchorRssi = -100, kMaxAnchorRssi = -30;
@@ -456,9 +465,12 @@ class BaseLink
     /// Call about once a second. Returns true when reachable() changed (here or in onHeard).
     bool tick(uint32_t nowMs);
     bool reachable() const { return reachable_; }
+    /// Something has come from the base since the start (reachable() is true until shown otherwise).
+    bool heard() const { return heard_; }
 
   private:
     bool reachable_ = true;
+    bool heard_ = false;
     bool changed_ = false;
     uint8_t unanswered_ = 0;         // reports sent since the base was last heard
     uint32_t firstUnansweredMs_ = 0; // when the first of them went

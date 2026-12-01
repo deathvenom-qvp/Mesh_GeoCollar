@@ -43,6 +43,11 @@ jobs:
           cache: gradle
       - run: npm ci
         working-directory: app
+      # The packages are published to app-latest only if the tests pass, including the phone link checked
+      # against the collar's own session code (built for the PC).
+      - run: make -C firmware/test applink_collar
+      - run: npm test
+        working-directory: app
       - run: npm run build
         working-directory: app
       - run: npx cap sync android

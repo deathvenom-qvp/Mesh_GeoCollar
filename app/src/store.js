@@ -40,8 +40,9 @@ export async function loadHomes() {
 }
 
 export async function saveHomes(homes) {
+  // api.removed lasts only until the app restarts: an unsigned answer set it, and anyone on the way could forge one.
   await Preferences.set({
     key: HOMES,
-    value: JSON.stringify(homes.map(h => ({ ...h, key: toBase64Url(h.key), api: h.api ? { ...h.api, key: toBase64Url(h.api.key) } : undefined }))),
+    value: JSON.stringify(homes.map(h => ({ ...h, key: toBase64Url(h.key), api: h.api ? { ...h.api, key: toBase64Url(h.api.key), removed: undefined } : undefined }))),
   });
 }

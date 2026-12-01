@@ -8,15 +8,16 @@
 //   Power on                            white                 one 1 s flash
 //   Charging                            amber                 steady
 //   Full, USB still in                  green                 steady
+//   USB in, no battery found            red                   short blink every 5 s
 //   Low battery (under 15 %)            red                   short blink every 5 s
 //   Linked to the base station          blue                  short blink every 10 s
-//   No base station heard for 10 min    purple                double blink every 10 s
+//   Base station out of reach 10 min    purple                double blink every 10 s
 //   Command received from the base      cyan                  one quick flash
 //   Button press                        green, yellow or red  battery level for 2 s
 //
-// How the rows combine: of the first six, only the highest one that applies is shown. The last two are events:
+// How the rows combine: of the first seven, only the highest one that applies is shown. The last two are events:
 // they light the LED when they happen, unless the pattern above is lit at that moment (on USB the steady
-// charging colours always are, so events do not show there). Blinks are 50 ms.
+// charging colours always are, so events do not show there, nor on USB without a battery). Blinks are 50 ms.
 
 #include <stdint.h>
 
@@ -36,7 +37,7 @@
 #define COLLAR_LED_LINK_PERIOD_MS 10000 // base station linked / lost: every 10 s
 #endif
 #ifndef COLLAR_LED_BASE_TIMEOUT_MS
-#define COLLAR_LED_BASE_TIMEOUT_MS 600000UL // base station counts as lost after 10 min without a packet from it
+#define COLLAR_LED_BASE_TIMEOUT_MS 600000UL // base station counts as lost 10 min after GeoCollar last had it in reach
 #endif
 #ifndef COLLAR_LED_LOW_PERCENT
 #define COLLAR_LED_LOW_PERCENT 15 // below this the battery is low

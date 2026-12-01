@@ -147,15 +147,16 @@ class Store:
                 c["sim"] = settings
             self._save()
 
-    def record_status(self, node_id: str, status: dict, direct: bool = True) -> dict | None:
+    def record_status(self, node_id: str, status: dict, direct: bool = True, received: float | None = None) -> dict | None:
         """Record a report from a collar on this base and return it as stored (None for an unknown
         node: a collar is only ever added on purpose, so its reports are dropped). direct=False
-        for one a phone passed on: it says nothing about whether the base and collar hear each other."""
+        for one a phone passed on: it says nothing about whether the base and collar hear each other.
+        received: when the report was made, if earlier than now (a phone held it a while)."""
         with self._lock:
             c = self._data["collars"].get(node_id)
             if c is None:
                 return None
-            status = dict(status, received=time.time())
+            status = dict(status, received=time.time() if received is None else received)
             last = c.get("status") or {}
             # A position from fewer than MIN_FIX_SATS satellites is no position: collar firmware
             # before 0.19.11 still sends one. The report counts as one without a fix.

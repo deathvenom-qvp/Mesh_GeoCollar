@@ -35,9 +35,9 @@ class CollarLed : private concurrency::OSThread
   public:
     CollarLed();
 
-    /// A packet came in from the base station (any node in COLLAR_ALLOWED_NODES).
+    /// The base station is in reach (GeoCollar calls this while it is).
     void baseHeard();
-    /// A command from the base station was carried out: one quick cyan flash.
+    /// A command from the base station or the phone app was carried out: one quick cyan flash.
     void commandReceived();
     /// True while a charger is charging (read from the ~CHG line, not Meshtastic's guess from USB).
     bool charging() const { return in.charging; }

@@ -53,8 +53,8 @@
 #define COLLAR_LED_ON LOW
 #define COLLAR_LED_OFF HIGH
 #define PIN_BUZZER 40 // HAT_IO1: magnetic buzzer through a low-side MOSFET on the hat, ~2.7 kHz resonance
-
-// External notification module: set "Output vibra" to GPIO 39 and "Output buzzer" to GPIO 40 in the app.
+// Meshtastic plays its start, shutdown and button beeps on PIN_BUZZER. Its message alerts would use it too, so
+// GeoCollar keeps the External Notification module off: the buzzer and motor are for corrections.
 #define COLLAR_PIN_VIBE 39 // HAT_IO2
 
 // ---------------------------------------------------------------- I2C / display (debug only)
@@ -114,7 +114,7 @@
 #define EXT_PWR_DETECT 11 // HIGH when USB 5 V is present (VBUS divider)
 // IO12 (~CHG of both chargers) is not given to Meshtastic as EXT_CHRG_DETECT: the firmware pulls that line low to
 // light the LED red, and Meshtastic would read that as charging, and so as USB power. Meshtastic therefore counts
-// "USB and a battery" as charging; the LED and the !battery reply read the real charge state from IO12.
+// "USB and a battery" as charging; the LED reads the real charge state from IO12.
 
 // two batteries (CollarBattery)
 #define COLLAR_PIN_BAT1_ADC 1           // VBAT1 / 2 (ADC1 channel 0)
@@ -125,5 +125,5 @@
 // ---------------------------------------------------------------- shock stage on the hat (CollarModule)
 #define COLLAR_PIN_SHOCK_ARM 38   // HAT_IO3: 10 kHz square wave keeps the gate-drive charge pump alive
 #define COLLAR_PIN_SHOCK_PULSE 41 // HAT_IO4: each rising edge fires one hardware-limited (~28 us) primary pulse
-#define COLLAR_PIN_SHOCK_SENSE 10 // HAT_IO6: reservoir voltage divider (ADC1_CH9)
+#define COLLAR_PIN_SHOCK_SENSE 10 // HAT_IO6: switched primary rail (HV_SW) through a 47k/47k divider (ADC1_CH9)
 #define COLLAR_PIN_USB_PRESENT EXT_PWR_DETECT

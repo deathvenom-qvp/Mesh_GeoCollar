@@ -138,16 +138,17 @@ export async function enroll(code, http, keyPair = null) {
   for (const url of code.urls) {
     let res;
     try { res = await http(url + PREFIX + '/enroll', body); } catch (e) { last = e; continue; }
-    if (res.status !== 200) {
+    if (res.status !== 200 || !res.data || !res.data.base_key) { // a 200 without base_key: not the base
       const err = errorFrom(res);
       if (['expired', 'used', 'bad_request'].includes(err.code)) throw err; // the base answered: no use trying elsewhere
       last = err;
       continue;
     }
-    const basePub = fromBase64Url(res.data.base_key);
-    const key = await apiKey(pair.privateKey, pair.publicKey, basePub, code.secret, code.token);
-    let welcome;
-    try { welcome = await unseal(key, welcomeAad(code.token), res.data); } catch (e) { last = e; continue; }
+    let key, welcome;
+    try {
+      key = await apiKey(pair.privateKey, pair.publicKey, fromBase64Url(res.data.base_key), code.secret, code.token);
+      welcome = await unseal(key, welcomeAad(code.token), res.data);
+    } catch (e) { last = e; continue; }
     return { url, api: { phone: welcome.phone_id, key, urls: welcome.urls && welcome.urls.length ? welcome.urls : code.urls, good: url }, welcome };
   }
   throw new ApiError(`Could not reach the base station (${code.urls.join(', ')}). Is the phone on the same network as the base, `
@@ -167,7 +168,8 @@ export class BaseApi {
 
   _order() {
     const { urls = [], good } = this.api;
-    return good && urls.includes(good) ? [good, ...urls.filter(u => u !== good)] : [...urls];
+    // good may be missing from urls: a base in Docker lists only its container address.
+    return good ? [good, ...urls.filter(u => u !== good)] : [...urls];
   }
 
   async call(op, body = {}) {
@@ -192,7 +194,8 @@ export class BaseApi {
         const err = errorFrom(res);
         if (err.code === 'clock' && err.serverTime && attempt === 0) { this.offset = err.serverTime - this.now(); continue; }
         if (err.code === 'unknown_phone') throw new ApiError('The base no longer knows this phone. It was removed there, or linked again with another code.', 'removed');
-        if (res.status >= 400 && res.status < 500 && err.code !== `http_${res.status}`) throw err; // the base answered
+        // not_found comes only from Home Assistant's proxy (the integration is not loaded), never from the base.
+        if (res.status >= 400 && res.status < 500 && err.code !== `http_${res.status}` && err.code !== 'not_found') throw err; // the base answered
         last = err; // not the base (another server, a proxy's error page): try the next address
         break;
       }

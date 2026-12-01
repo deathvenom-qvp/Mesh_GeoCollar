@@ -10,6 +10,7 @@ import {
   ApiError, BaseApi, apiKey, enroll, enrollProof, fromBase, isApiCode, readCode, relayBody, replyAad, requestAad, seal,
   unseal, welcomeAad,
 } from '../src/phoneapi.js';
+import { loadHomes, saveHomes } from '../src/store.js';
 
 const G = {
   secret: Uint8Array.from({ length: 16 }, (_, i) => i),
@@ -61,7 +62,7 @@ test('the phone works out the same key as the base, and reads its answers', asyn
 });
 
 /// A pretend base: it plays the golden enrolment and then answers with the golden key.
-function fakeBase({ down = [], clockMs = null } = {}) {
+function fakeBase({ down = [], clockMs = null, urls = ['https://dogs.example.net', 'http://192.168.1.5:8100'] } = {}) {
   const calls = [];
   const key = unhex(G.apiKey);
   const http = async (url, body) => {
@@ -71,14 +72,14 @@ function fakeBase({ down = [], clockMs = null } = {}) {
       assert.equal(body.proof, G.proof);
       const welcome = await seal(key, welcomeAad(G.token), {
         phone_id: '0000002a', home: 'a1b2c3d4', ble_key_id: 42, ble_key: 'AAECAwQFBgcICQoLDA0ODw',
-        urls: ['https://dogs.example.net', 'http://192.168.1.5:8100'], collars: [], server_time: 1,
+        urls, collars: [], server_time: 1,
       });
       return { status: 200, data: { base_key: G.basePub, ...welcome } };
     }
     const op = url.split('/').pop();
     const plain = await unseal(key, requestAad(op, body.phone), body);
     if (clockMs !== null && Math.abs(plain.ts - clockMs) > 600000) return { status: 401, data: { detail: 'clock', code: 'clock', server_time: clockMs } };
-    return { status: 200, data: await seal(key, replyAad(op, body.phone, fromBase64Url(body.iv)), { op, body: plain.body, urls: ['https://dogs.example.net', 'http://192.168.1.5:8100'] }) };
+    return { status: 200, data: await seal(key, replyAad(op, body.phone, fromBase64Url(body.iv)), { op, body: plain.body, urls }) };
   };
   return { http, calls };
 }
@@ -102,6 +103,33 @@ test('enrolling, then asking the base, over whichever address works', async () =
   assert.equal(saved, 0);
 });
 
+test('the address the phone enrolled on is tried first, even when the base does not list it', async () => {
+  // A base in Docker lists only its container's address; the phone reached it on the LAN.
+  const docker = 'http://172.18.0.2:8100';
+  const base = fakeBase({ down: [docker], urls: [docker] });
+  const code = { ...await readCode(G.code), urls: ['http://192.168.1.5:8100', docker] };
+  const r = await enroll(code, base.http, await phoneKeyPair());
+  assert.deepEqual(r.api.urls, [docker]);
+  base.calls.length = 0;
+  await new BaseApi(r.api, base.http).call('collars');
+  assert.deepEqual(base.calls, ['http://192.168.1.5:8100/api/phone/v1/collars']);
+});
+
+test('servers that are not the base are passed over for its next address', async () => {
+  // Home Assistant's proxy answers not_found while the GeoCollar integration is not loaded.
+  const base = fakeBase();
+  const ha = async (url, body) => (url.startsWith('http://ha') ? { status: 404, data: { detail: 'Not found', code: 'not_found' } } : base.http(url, body));
+  const api = new BaseApi({ phone: '0000002a', key: unhex(G.apiKey), urls: ['http://ha', 'http://192.168.1.5:8100'], good: 'http://ha' }, ha);
+  assert.equal((await api.call('collars')).op, 'collars');
+  assert.equal(api.api.good, 'http://192.168.1.5:8100');
+  // A captive portal answers 200 with something that is not the base's Welcome.
+  for (const data of [null, { ok: true }]) {
+    const portal = async (url, body) => (url.startsWith('http://portal') ? { status: 200, data } : base.http(url, body));
+    const code = { ...await readCode(G.code), urls: ['http://portal', 'http://192.168.1.5:8100'] };
+    assert.equal((await enroll(code, portal, await phoneKeyPair())).url, 'http://192.168.1.5:8100');
+  }
+});
+
 test('a phone whose clock is off takes the base\'s', async () => {
   const base = fakeBase({ clockMs: 1800000000000 });
   const api = new BaseApi({ phone: '0000002a', key: unhex(G.apiKey), urls: ['http://b'] }, base.http, { now: () => 1700000000000 });
@@ -123,6 +151,18 @@ test('errors the app acts on', async () => {
   assert.equal(calls.length, 2);
   const used = { status: 410, data: { detail: 'used', code: 'used' } };
   await assert.rejects(enroll(await readCode(G.code), async () => used, await phoneKeyPair()), e => e.code === 'used');
+});
+
+test('a phone told it was removed tries the base again after a restart', async () => {
+  const kept = new Map();
+  globalThis.window = { localStorage: { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) } };
+  const api = { phone: '0000002a', key: unhex(G.apiKey), urls: ['http://b'], good: 'http://b', removed: true };
+  await saveHomes([{ id: 'a1b2c3d4', keyId: 42, key: unhex('000102030405060708090a0b0c0d0e0f'), api }]);
+  const [h] = await loadHomes();
+  assert.equal(h.api.removed, undefined);
+  assert.equal(h.api.good, 'http://b');
+  assert.equal(hex(h.api.key), G.apiKey);
+  assert.equal(api.removed, true, 'it stays removed for this session');
 });
 
 test('reports go back and forth in the shapes both sides use', () => {

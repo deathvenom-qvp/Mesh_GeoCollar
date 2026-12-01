@@ -49,9 +49,16 @@ LedFrame collarLedFrame(const LedInputs &in)
     if (within(now, in.startMs, COLLAR_LED_POWER_ON_MS))
         return {LedColour::White, left(now, in.startMs, COLLAR_LED_POWER_ON_MS)};
 
-    // On USB: amber while charging, green once full. Steady, and above everything below.
-    if (in.usb)
+    // On USB: amber while charging, green once full. Steady, and above everything below. With no battery found
+    // the charger is idle too, and green would say "full": blink red as for a low battery instead.
+    if (in.usb && (in.charging || in.batteryPercent >= 0))
         return {in.charging ? LedColour::Amber : LedColour::Green, FOREVER};
+    if (in.usb) {
+        bool lit = false;
+        uint32_t holdMs = FOREVER;
+        blinks(now, COLLAR_LED_LOW_PERIOD_MS, 1, lit, holdMs);
+        return {lit ? LedColour::Red : LedColour::Off, holdMs};
+    }
 
     // On battery: the highest of low battery, base station linked, base station lost.
     bool low = in.batteryPercent >= 0 && in.batteryPercent < COLLAR_LED_LOW_PERCENT;

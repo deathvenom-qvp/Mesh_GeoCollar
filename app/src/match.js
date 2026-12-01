@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Is this Bluetooth advertisement our collar? A collar shows up under one of three names:
-//   - Meshtastic's own, "<short name>_<last four hex digits of its node number>"
+// Is this Bluetooth advertisement our collar? A collar shows up under one of these names:
+//   - Meshtastic's own, "<short name>_<last four hex digits of its MAC address>", or
+//     "Meshtastic_<those four digits>" while the short name is still the default, which is those
+//     four digits. The base gives the collar's short name as bleName; the node number plays no part.
 //   - the lost beacon's, "<dog> is lost <phone>" (or "<dog> lost <phone>" when that is too long)
 // It is only a first guess: once connected, the app checks the collar's node number, and the
 // collar checks the app's key.
@@ -9,14 +11,12 @@ import { SERVICE } from './meshtastic.js';
 
 export function matchesCollar(collar, { deviceId, names = [] }) {
   if (collar.deviceId && deviceId === collar.deviceId) return true;
-  const suffix = '_' + collar.node.slice(-4);
-  const prefix = collar.bleName ? collar.bleName.toLowerCase() + '_' : '';
+  const short = (collar.bleName || '').toLowerCase();
   const dog = (collar.dog || '').trim().toLowerCase();
   for (const raw of names) {
     const name = String(raw || '').trim().toLowerCase();
     if (!name) continue;
-    if (name.endsWith(suffix)) return true;
-    if (prefix && name.startsWith(prefix) && /_[0-9a-f]{4}$/.test(name)) return true;
+    if (short && (name.endsWith('_' + short) || (name.startsWith(short + '_') && /_[0-9a-f]{4}$/.test(name)))) return true;
     // The beacon cuts a long name short, so the advertised part may be only its beginning.
     const lost = /^(.+?) (?:is )?lost(?: |$)/.exec(name);
     if (lost && dog && dog.startsWith(lost[1])) return true;

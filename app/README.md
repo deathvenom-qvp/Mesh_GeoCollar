@@ -10,7 +10,8 @@ few dozen metres. It is for the walk to fetch a dog that got out:
 - **Beep** and **Vibrate**, and pausing and resuming the fence's corrections.
 
 It cannot shock, turn shock on, or change fences or settings. The collar refuses those from a
-phone, whatever a phone sends.
+phone, whatever a phone sends. If shock is turned on at the base station, resuming corrections
+brings back the collar's automatic shocks too, so the app shows when shock is on and asks first.
 
 > **Not yet tried on a real collar or a real phone.** See
 > [What is tested and what is not](#what-is-tested-and-what-is-not).
@@ -122,8 +123,10 @@ simulated collar has no Bluetooth to connect to.
   when the phone uses its one-time QR code (older bases put it in the code). Each collar gets its own key made from it (HMAC-SHA256 of the collar's node number),
   which the app works out too, so a key read out of one collar's memory opens no other collar.
   Removing the phone on the base removes its key from every collar.
-- The app finds the collar by its Bluetooth name: the Meshtastic name (`REX_c3d4`) or, while the
-  dog is lost, the beacon's name (`Rex is lost 5551234567`). A collar the phone is already
+- The app finds the collar by its Bluetooth name: the Meshtastic name, which is the collar's short
+  name the base gives the app and the end of its MAC address (`REX_c3d4`, or
+  `Meshtastic_c3d4` while the short name is still the default `c3d4`), or, while the dog is lost,
+  the beacon's name (`Rex is lost 5551234567`). A collar the phone is already
   connected to (from the phone's Bluetooth settings, the Meshtastic app, or an earlier run) stops
   advertising, so the app also looks among the phone's connected devices and uses that
   connection. After connecting it checks the collar's node number, and the collar checks the

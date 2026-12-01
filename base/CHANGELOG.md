@@ -1,5 +1,127 @@
 # Changelog
 
+## 0.20.0
+
+A line-by-line check that the AIO collar board, the Heltec collars, the base and the phone app work
+together. New collar firmware for both boards, base and phone app. Tested with the firmware's PC
+tests (fences, corrections and, new, the AIO shock stage), the AIO battery and LED tests, the base's
+tests and the app's tests, then reviewed line by line by six independent reviewers, with every
+finding checked a second time. **Nothing in this release has run on any hardware**: no collar, AIO
+board, base radio, phone or Home Assistant install. The firmware is compiled only by GitHub's
+build; everything else ran only in the PC tests.
+
+- **The AIO collar runs GeoCollar** (new AIO firmware). Until now the AIO image had no fences, no
+  home mode and no link to the base: only its own text commands. It now runs the same GeoCollar as
+  the Heltec collars, and its corrections go to the hat: shock and vibrate at the level set on the
+  base, used as a percentage on the AIO (vibrate up to 99, shock up to the base's cap of 30), beeps
+  at full volume. A shock the stage refuses or cannot give (on
+  USB, a stage that does not arm, a latched fault, or its own shock-time budget) becomes the
+  strongest vibration instead. The AIO's old text commands (`!shock` and the rest) are gone: only
+  the base, over GeoCollar's authenticated link, can make it shock, and the phone app can still
+  only beep or vibrate it. Flash an AIO board by hand for now (its README says how), then press
+  **Set up only** on the base; the base refuses to write the Heltec image to it. The AIO has no
+  hardware switch that turns corrections off: unplug the hat to take the shock stage out, and
+  bench-test with a resistor in place of the electrodes.
+- **AIO shock stage fixes** (new AIO firmware). Only the first shock after a start worked: the
+  check that the stage had let go ran at once instead of 500 ms later, found it still charged and
+  locked shocks out until a restart. A shock at level 0 still shocked, at 5 pulses a second; it is
+  refused now. The first beep after a start came out at the pitch of Meshtastic's start tune (low
+  and quiet), and after the first correction Meshtastic's own beeps went silent: the buzzer is now
+  shared with them properly. The safety deadline now covers the warning tone and the arming too,
+  and no longer touches the pin settings from the other processor core while the driver does
+  (which could crash the collar). A thread running late, or USB plugged in while the stage arms, no
+  longer counts as a stage fault. The level and duration limits are enforced in the driver itself.
+  A new PC test covers all of this. The shock-time budget is up to 10 s at once, refilling at 10 s
+  a minute (the old notes said "10 s in any 60 s"; it can reach about 20 s); GeoCollar's own
+  limits per breach and per hour are far tighter.
+- **AIO status LED** (new AIO firmware): on USB with no battery found it blinks red every 5 s
+  instead of showing green ("full"). Blue shows once the base has answered since the start and while
+  it is in reach, and a command from the base or the phone flashes cyan.
+- **A shock by hand obeys the fence's rules** (new firmware, both boards, and the base). A manual
+  shock (the base's API, `POST /api/collars/<id>/command` with action `shock`; the page has no
+  button for it) used to shock whatever the dog was doing, outside the per-breach and per-hour
+  limits. It now works only while the dog is known to be inside the fences (Inside or near the line,
+  with a GPS fix since the collar started or its fences changed, or home by the anchor; never past
+  the line or lost), with corrections and shock on, and counts towards those limits. One that is
+  playing stops when the dog goes past the line, like the fence's own. The base also refuses to send
+  one unless the collar last said Inside or near the line, which protects collars on older firmware.
+- **Message alerts off on every collar** (new firmware, both boards). Meshtastic turns its message
+  alerts on for a board with a buzzer, so the AIO collar beeped at the dog for every text on the
+  mesh. GeoCollar turns them off. The start and shutdown beeps stay.
+- **The GPS can no longer be left off** (new firmware, both boards). Meshtastic 2.8 ignores its own
+  "disable triple-click" setting, so a dog leaning on the button could switch the GPS off for good.
+  The collar now turns it straight back on, within a second, however it was turned off (the button,
+  the Meshtastic app or remote admin). Message alerts are likewise turned off again if someone
+  turns them on.
+- **Collar names and the home anchor after Meshtastic 2.8** (new firmware). Meshtastic 2.8 numbers
+  a node from its key, no longer from its address, so names built from the node number did not
+  match the Bluetooth name. A fresh collar is now named "GeoCollar 1a2b" after the end of its
+  address, as Meshtastic does (or after its node number following a Meshtastic factory reset, again
+  as Meshtastic does), and with the base radio as the home anchor the collar now looks for the
+  radio's real Bluetooth name (the base sends its address).
+- **Collar reports** (new firmware): a battery that cannot be read is sent as unknown, not 0 %; the
+  distance to the line is that of the position in the report (it read 0 after a poor fix); and
+  "fix age" no longer counts fixes the collar ignored.
+- **Lost beacon pauses** (new firmware). After a phone disconnected, Meshtastic restarted its own
+  fast Bluetooth advertising in the pauses between the lost beacon's bursts, which cost battery.
+  The collar now puts the pauses right again within 10 s.
+- **Flash refuses the wrong board** (base). The base and the page's browser flasher now read the
+  collar's flash size before writing. The published firmware is for the Heltec Wireless Tracker
+  (8 MB); a 16 MB board such as the AIO collar is refused with a note to flash it by hand, since
+  the Heltec image would drive the AIO's shock pins. The Flash panel says which board the firmware
+  is for. **Set up only** works on any board. After a refusal the base restarts the collar (reading
+  the flash size stops it in its loader); if it does not restart, press its RST button once.
+- **Home Assistant notification when a dog is lost** (base). Once, when a collar goes into lost
+  mode, whether the base hears it over the mesh or a linked phone passes the report on; if Home
+  Assistant does not answer (it is restarting, say), the next lost report tries again. In Docker,
+  with no Home Assistant, it is a warning in the log instead.
+- **A random Bluetooth PIN at every setup** (base). Only a setup with **Lock** gave the collar its
+  own PIN; otherwise it kept Meshtastic's 123456 (or a PIN on a screen inside the case). Now every
+  setup gives the collar a random PIN, shown on its card. The page also warns when the base's own
+  radio uses no PIN or 123456.
+- **The base radio as home anchor needs an nRF52 radio** (base). Meshtastic turns Bluetooth off on
+  an ESP32 radio (a Heltec V3, a T-Beam) while a program is connected to it by USB, as the base is,
+  so collars never heard such a base radio. The home-anchor card now says so, and the base sends
+  its radio's Bluetooth address so collars look for the right name.
+- **Manual shock level checked** (base). A manual shock through the API must have a level from 1 to
+  the maximum (30); level 0 used to be passed on, and 31 to 99 were left to the collar to cap. Both
+  now get an error.
+- **Collar name and settings sent again after a failed send** (base). A send that failed on the
+  mesh was counted as done, so the collar kept its old name or settings until something else
+  changed. They now go again with the collar's next report, then 1, 2, 4 minutes apart and so on
+  (at most hourly) while sends keep failing, so a lost collar at the edge of range does not fill
+  the airtime.
+- **Home Assistant integration** (base, integration 0.20.0). It now tells the base its addresses
+  every hour, as meant: the hourly call failed, so phones could be given an old address.
+- **Phone API details** (base): a phone that asks to link again with the same code (its answer lost
+  on the way) gets the same answer; two phones linking at once no longer overwrite each other; a
+  report a phone passes on is dated when the collar sent it, not when it arrived; a request signed
+  before the base started is refused, measured on a clock that a time correction cannot move; a
+  too-large request gets a proper error.
+- **Page details** (base): the Log says "Fix ignored (8 satellites)" only for a fix from too few
+  satellites, otherwise "No GPS fix"; the Shock row says the level is the one last sent; opening
+  Settings refreshes the firmware and USB list; saving settings no longer changes a simulated
+  collar's report interval; the GPS note no longer claims the Heltec's accuracy for every collar.
+  A simulated collar follows the new manual-shock rules.
+- **A phone linked to a base in Docker stays linked** (phone app). The base in Docker lists only
+  its container's address, so after linking the app never tried the address it had linked by, and
+  every sync failed. It now always tries the address that last worked first.
+- **The phone app finds collars on Meshtastic 2.8** (phone app). It looked for the end of the
+  collar's node number in the Bluetooth name, which Meshtastic 2.8 no longer puts there. It now
+  goes by the collar's short name, which the base sends.
+- **Shock shows in the phone app** (phone app). The collar's card shows **Shock: On, set on the
+  base station** when it is. Pausing corrections then says the dog will get no shock either, and
+  resuming asks first, since it turns automatic shocks back on. The app itself still never shocks.
+- **Phone app details**: the distance to the line is hidden while the collar has no usable fix or
+  is home; the GPS line says "8 satellites, 12 needed" when there are too few; the Bluetooth PIN
+  hint points at the PIN the base shows (or, if it shows none, the collar's screen or 123456); a
+  command the collar refuses says so. Syncing tries the base's other addresses when Home
+  Assistant's proxy answers that it has no base, linking skips an address that answers with
+  something other than the base (a hotel or café login page, say), scanning the same code again
+  after a lost answer reuses the same key (so the base recognises the phone), and a "this phone was
+  removed" answer is no longer kept after the app restarts (it is not signed, so anyone on the way
+  could fake one).
+
 ## 0.19.16
 
 - **In Bluetooth Range shows whenever the collar hears the home anchor** (new collar firmware,

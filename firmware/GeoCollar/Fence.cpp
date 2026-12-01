@@ -185,6 +185,7 @@ void FenceEngine::setFences(const FenceSet &fences)
     outsideCount_ = 0;
     shocksThisBreach_ = 0;
     quiet_ = false;
+    located_ = false;
     state_ = fences_.zoneCount ? CollarState::Inside : CollarState::NoFence;
 }
 
@@ -203,6 +204,7 @@ void FenceEngine::clearLost()
     rearmCount_ = 0;
     shocksThisBreach_ = 0;
     quiet_ = false;
+    located_ = false;
     resetSecondLook();
 }
 
@@ -307,6 +309,7 @@ Decision FenceEngine::evaluate(const Fix &fix)
             band = b;
     }
     d.clearanceM = c;
+    located_ = true;
 
     // Lost: never correct; just watch for the dog coming all the way back in.
     if (state_ == CollarState::Lost) {
@@ -371,6 +374,19 @@ Decision FenceEngine::evaluate(const Fix &fix)
     return d;
 }
 
+uint8_t FenceEngine::manualShock(uint8_t level, uint32_t nowMs, bool atHome)
+{
+    if (level == 0 || !settings_.correctionsEnabled || (state_ != CollarState::Inside && state_ != CollarState::Warning))
+        return 0; // corrections stop entirely once the dog is past the line
+    if (!located_ && !atHome)
+        return 0; // inside only by default, e.g. after a restart while the dog was out
+    Decision d;
+    correctHard(d, nowMs); // counts the shock when it is allowed
+    if (d.correction != Correction::Shock)
+        return 0;
+    return level < settings_.maxShockLevel ? level : settings_.maxShockLevel;
+}
+
 void FenceEngine::correctHard(Decision &d, uint32_t nowMs)
 {
     if (shockAllowed(nowMs)) {
@@ -426,6 +442,7 @@ void BaseLink::onSent(uint32_t nowMs)
 
 void BaseLink::onHeard()
 {
+    heard_ = true;
     unanswered_ = 0;
     if (!reachable_) {
         reachable_ = true;

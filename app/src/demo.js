@@ -104,7 +104,7 @@ export class DemoDog {
     const p = offset(h.lat, h.lon, 180 + 60 * Math.sin(t / 40), 170 + 45 * Math.sin(t / 20));
     return {
       fenceVersion: 3, state: State.LOST, batteryPct: Math.max(5, 76 - Math.floor(t / 600)),
-      lat: p.lat, lon: p.lon, pdop: 1.6, sats: 9, clearanceM: -Math.round(120 + 30 * Math.sin(t / 40)),
+      lat: p.lat, lon: p.lon, pdop: 1.6, sats: 14, clearanceM: -Math.round(120 + 30 * Math.sin(t / 40)),
       corrections: this.corrections, shock: false, beacon: !this.silenced, beaconSilenced: this.silenced,
       noFix: false, fixAgeS: Math.floor(t) % 15,
     };

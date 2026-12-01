@@ -13,6 +13,7 @@ base's page, and nothing here can read what passes through.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from datetime import timedelta
 
@@ -115,7 +116,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(PhoneApiView(hass))  # a view stays for as long as Home Assistant runs
         data["view"] = True
     await _tell_base(hass, entry)
-    entry.async_on_unload(async_track_time_interval(hass, lambda now: hass.async_create_task(_tell_base(hass, entry)), TELL_EVERY))
+    # A partial of the coroutine function, so Home Assistant runs it on its event loop (a plain lambda
+    # runs in a worker thread, where creating a task raises).
+    entry.async_on_unload(async_track_time_interval(hass, functools.partial(_tell_base, hass, entry), TELL_EVERY))
     return True
 
 

@@ -286,9 +286,10 @@ against tens of mA for the GPS, so a dog that spends most of the day indoors sho
 longer.
 
 - **What it listens for.** Either the base station's radio (its Meshtastic Bluetooth name, so
-  nothing to set up, but the radio must have Bluetooth on, be connected to the base by USB rather
-  than Wi-Fi, which turns Meshtastic's Bluetooth off, and have no phone connected to it over
-  Bluetooth, which stops it advertising), or a Bluetooth beacon by its address: any iBeacon or
+  nothing to set up, but the radio must be an nRF52 board such as a RAK4631 or T-Echo, connected
+  to the base by USB with Bluetooth on, and have no phone connected to it over Bluetooth, which
+  stops it advertising: an ESP32 radio turns Bluetooth off on Wi-Fi, and also while the base is
+  connected to it by USB, Meshtastic's serial mode), or a Bluetooth beacon by its address: any iBeacon or
   Eddystone tag, or a spare Meshtastic radio, put where the dog spends its time. Nothing else is
   needed on the beacon.
 - **When the GPS goes off.** The anchor must be heard at the threshold or stronger for 20 s, the

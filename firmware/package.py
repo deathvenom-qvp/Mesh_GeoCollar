@@ -54,6 +54,13 @@ def by_subtype(parts: dict, ptype: int, subtype: int) -> dict:
     raise SystemExit(f"partition type {ptype} subtype {subtype:#x} not found")
 
 
+def flash_size(parts: dict) -> int:
+    """The flash size the partition table is laid out for (8 MB Heltec Wireless Tracker, 16 MB AIO
+    collar): the base refuses to write the image to a chip of another size."""
+    end = max(p["offset"] + p["size"] for p in parts.values())
+    return 1 << (end - 1).bit_length()  # a table may leave the end of the flash unused
+
+
 def git(*args: str, cwd: Path) -> str:
     try:
         return subprocess.check_output(["git", *args], cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
@@ -106,6 +113,7 @@ def main() -> None:
         "format": 1,
         "board": args.env,
         "mcu": mcu,
+        "flash_size": flash_size(parts),
         "geocollar_commit": git("rev-parse", "HEAD", cwd=repo),
         "geocollar_subject": git("log", "-1", "--format=%s", cwd=repo),
         # git's ID of the module's source folder: the same for two builds unless the collar firmware

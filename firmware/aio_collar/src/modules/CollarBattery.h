@@ -15,7 +15,7 @@
 //   * decides which batteries are really there. On battery power that is simply "voltage above 2.5 V".
 //     On USB a charger with nothing connected still holds its BAT pin near 4.2 V, so the voltage alone proves
 //     nothing. The class pauses that charger for 3 s (IO45 / IO46 drive ~CE high) and watches the pin:
-//     a real battery holds its voltage, an empty connector's 10 uF capacitor sags through the divider;
+//     a real battery holds its voltage, an empty connector's 22 uF capacitor sags through the divider;
 //   * leaves the charger of an empty connector paused, so it does not hunt and the charge LED tells the truth,
 //     and wakes it for 3 s once a minute so a battery whose protection circuit has opened can recover;
 //   * re-tests a battery it believes is present once an hour, and at once if its voltage jumps (a charger
@@ -38,7 +38,7 @@
 #define COLLAR_BAT2_MAH 1000
 #endif
 #ifndef COLLAR_BAT_DIVIDER
-#define COLLAR_BAT_DIVIDER 2.0f // 220k / 220k
+#define COLLAR_BAT_DIVIDER 2.0f // 200k / 200k (v0.8 and later)
 #endif
 
 #define COLLAR_BAT_PRESENT_MV 2500    // below this a connector counts as empty
@@ -67,7 +67,7 @@ class CollarBattery : private concurrency::OSThread
     bool usbPresent() const;
     /// True while a presence test is running (the affected charger is paused for a few seconds).
     bool probing() const { return pack[0].phase != Phase::Idle || pack[1].phase != Phase::Idle; }
-    /// "2 batteries 3980/3950 mV" style text for logs and the !battery reply. Returns the length written.
+    /// "2 batteries 3980/3950 mV" style text for the log. Returns the length written.
     size_t describe(char *buf, size_t len) const;
 
     /// One step of the state machine. Public so a host test can drive it; the firmware calls it from runOnce().
