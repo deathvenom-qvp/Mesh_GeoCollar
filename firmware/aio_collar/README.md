@@ -15,8 +15,8 @@ the hat is turned over onto the base), the chargers, the USB-C detector and the 
 on the bench, from `CHANGES_v0.13.md` in the project files:
 
 * R26 is now 0 ohm, so the motor gets the full supply (up to 4.2 V on battery, 4.4 V on USB) against its 3.7 V
-  rating. A full-strength vibration (level 99, or 100 when a shock is refused) is at 100 % duty; check the motor
-  on the bench and cap the level if it runs too hard.
+  rating. The firmware therefore runs the motor at most at 88 % PWM (level 100), about 3.7 V on average from a
+  full battery (`COLLAR_VIBE_MAX_DUTY`). Check the motor's strength on the bench.
 * R11/R12 are now 33k/47k (same 0.59 ratio): GPIO11 (USB present) reads about 2.8 to 3.2 V on USB.
 * Q8 is now an AO3400A: shock pulses may come out about 5 % stronger. The HV reservoir is now 5 x 22 uF 0603 plus
   3 x 10 uF 0402 (was 8 x 22 uF 0402). Measure the output again before tuning the level table in section 2.
@@ -102,7 +102,7 @@ hardware:
 | GeoCollar | AIO hat |
 |---|---|
 | Beep | buzzer at full volume (2.7 kHz, 50 % duty); a CaiXianLin beep has no level |
-| Vibrate, level N | motor PWM at N % |
+| Vibrate, level N | motor PWM at 0.88 x N % (88 % at level 100, the motor's 3.7 V on a full battery) |
 | Shock, level N | warning tone 0.5 s, arm, then pulses at 5 + 0.75 x N per second (level 30: about 27 per second) |
 
 Duration: 300 ms to 3 s (GeoCollar's own cap). If the stage refuses a shock (USB power present, its own time
@@ -116,7 +116,7 @@ There is no hardware "corrections off" switch on this board (the Heltec collar's
 select, and this hat has no switch on the spare line, GPIO9). To take the shock stage out of play, unplug the hat.
 
 Optional limits in the build flags: `-D COLLAR_MAX_INTENSITY=60` (caps every level), `-D COLLAR_SHOCK_BUDGET_MS=5000`,
-`-D COLLAR_WARN_BEFORE_SHOCK=0` (no tone before a shock).
+`-D COLLAR_WARN_BEFORE_SHOCK=0` (no tone before a shock), `-D COLLAR_VIBE_MAX_DUTY=88` (motor PWM at level 100, in %).
 
 GeoCollar's phone link, lost beacon and home anchor use Bluetooth: the RAK3112's Wi-Fi/BLE MHF4 socket needs its
 2.4 GHz antenna fitted, or the phone only connects from very close and the lost beacon is barely heard.

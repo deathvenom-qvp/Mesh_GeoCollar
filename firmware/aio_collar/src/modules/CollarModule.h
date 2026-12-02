@@ -19,6 +19,9 @@
 #ifndef COLLAR_SHOCK_BUDGET_MS
 #define COLLAR_SHOCK_BUDGET_MS 10000 // shock time: up to 10 s at once, refilling at 10 s a minute (at most ~20 s in 60 s)
 #endif
+#ifndef COLLAR_VIBE_MAX_DUTY
+#define COLLAR_VIBE_MAX_DUTY 88 // % PWM at level 100: the motor runs straight from VSYS (v0.13: R26 0R), 88 % of 4.2 V = its 3.7 V rating
+#endif
 #ifndef COLLAR_WARN_BEFORE_SHOCK
 #define COLLAR_WARN_BEFORE_SHOCK 1 // short tone before every shock (recommended)
 #endif

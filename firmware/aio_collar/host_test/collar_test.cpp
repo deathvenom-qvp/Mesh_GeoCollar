@@ -19,6 +19,7 @@ static bool usb = false;
 static bool stageWorks = true; // the rail comes up when the charge pump runs
 static bool stageStuck = false; // the rail stays up after the charge pump stops (the fault the disarm check finds)
 static std::map<uint8_t, uint32_t> pwm; // pins the LEDC drives, and their duty
+static const uint32_t VIBE_FULL = 900; // level 100 = 88 % of 1023: the motor's 3.7 V on a 4.2 V battery
 static std::map<uint8_t, uint32_t> pwmHz;
 static std::set<uint8_t> toGpio; // pins the GPIO matrix has taken off LEDC (LEDC still holds them)
 static uint32_t armOffAt = t - 100000;
@@ -221,7 +222,7 @@ int main()
     start(A::Shock, 50, 1000);
     advance(600);
     check(!on(COLLAR_PIN_SHOCK_ARM) && !on(COLLAR_PIN_SHOCK_PULSE), "arming fault: stopped before any pulse");
-    check(on(COLLAR_PIN_VIBE) && pwm[COLLAR_PIN_VIBE] == 1023, "arming fault: vibrates at 100 instead");
+    check(on(COLLAR_PIN_VIBE) && pwm[COLLAR_PIN_VIBE] == VIBE_FULL, "arming fault: vibrates at 100 instead");
     advance(1000);
     check(allOff() && !m->busy(), "the vibration ends after the shock's duration");
     check(!start(A::Shock, 50, 1000) && strstr(m->lastError, "fault"), "arming fault latches");
@@ -232,7 +233,7 @@ int main()
     advance(300);
     usb = true;
     advance(300);
-    check(!on(COLLAR_PIN_SHOCK_ARM) && on(COLLAR_PIN_VIBE) && pwm[COLLAR_PIN_VIBE] == 1023, "USB during the warning: vibrate instead");
+    check(!on(COLLAR_PIN_SHOCK_ARM) && on(COLLAR_PIN_VIBE) && pwm[COLLAR_PIN_VIBE] == VIBE_FULL, "USB during the warning: vibrate instead");
     usb = false;
     advance(1000);
 
@@ -260,7 +261,7 @@ int main()
     // Limits: level and duration are clamped.
     fresh();
     start(A::Vibrate, 200, 100);
-    check(pwm[COLLAR_PIN_VIBE] == 1023, "level clamped to 100");
+    check(pwm[COLLAR_PIN_VIBE] == VIBE_FULL, "level clamped to 100");
     advance(290);
     check(on(COLLAR_PIN_VIBE), "duration raised to 300 ms");
     advance(30);

@@ -144,7 +144,7 @@ bool CollarModule::start(Action a, uint8_t inten, uint16_t dur)
         state = State::Arming;
     } else {
         if (a == Action::Vibrate)
-            pwmStart(COLLAR_PIN_VIBE, 1000, 10, (uint32_t)inten * 1023 / 100);
+            pwmStart(COLLAR_PIN_VIBE, 1000, 10, (uint32_t)inten * 1023 * COLLAR_VIBE_MAX_DUTY / 10000);
         else
             buzzerOn(); // always full volume: the level is not used
         endAt = millis() + dur;
