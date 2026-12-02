@@ -4,7 +4,8 @@
 on every pull request and every push to main.
 
 * `sim.cpp` runs `src/modules/CollarBattery.cpp` against a simple model of two battery channels
-  (battery, BQ24074 charger, 22 uF capacitor, 400k divider: the v0.9 values). It is a check of the logic only. The charger
+  (battery, BQ24074 charger, 22 uF capacitor, 400k divider: the v0.9 values). v0.13 has 10 uF 0402 there; the
+  checks also pass with the model's capacitor set anywhere from 2 to 10 uF (what DC bias leaves of either). It is a check of the logic only. The charger
   model is an assumption taken from the datasheet, not a measurement.
 * `led_test.cpp` runs `src/modules/CollarLedPattern.cpp`, the status LED scheme: every row of the table in the
   README (section 5), how the rows combine, and that the LED driver's wake-up times never skip a change.

@@ -16,7 +16,8 @@ lost dog, and collar firmware.
 - One or more collars running the GeoCollar firmware, on the same Meshtastic channel settings
   as the base node. The base flashes Heltec Wireless Trackers itself. An AIO collar is flashed by
   hand from its CI build (see [firmware/aio_collar/README.md](https://github.com/deathvenom-qvp/Mesh_GeoCollar/tree/main/firmware/aio_collar)) and then set up from the
-  base with **Set up only**.
+  base with **Set up only** (board v0.13; the same firmware runs on v0.12). Fit its LoRa and 2.4 GHz antennas to the
+  RAK3112 module's own sockets before you power it.
 
 ## Setting up the base radio
 
@@ -266,6 +267,8 @@ mesh, and the screen's backlight while it is lit.
   screen with it. That is untested with GeoCollar: the GPS may need most of a minute to find
   itself again each time, so try it with the dog on a lead and watch how often fixes arrive
   before relying on it.
+  The AIO collar's GPS has a power switch of its own (on its hat), so there the GPS is off between
+  fixes without any setting.
 
 ## If a dog gets lost
 
