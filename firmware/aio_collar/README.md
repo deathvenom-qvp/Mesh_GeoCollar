@@ -1,10 +1,12 @@
 # Meshtastic firmware for the AIO GPS collar
 
-Board revision v0.11: two boards. The BASE carries the RAK3112 module (ESP32-S3 with the SX1262 LoRa radio
-inside), USB-C, both chargers and battery plugs, the BOOT and RESET buttons, the RGBW status LED and the screen
-header. The HAT carries the L76K GPS (moved there in v0.11), the shock stage, the vibration motor and the
-buzzer, and plugs onto the base through a keyed 2 x 8 connector (J8 female / J9 male on the base, J10 male /
-J11 female on the hat, so it only fits one way). One or two batteries (battery 2 is optional).
+Board revision v0.12: two boards, both 30.0 x 50.0 mm. The BASE carries the RAK3112 module (ESP32-S3 with
+the SX1262 LoRa radio inside), USB-C, both chargers and battery plugs, the BOOT and RESET buttons, the RGBW
+status LED and the screen header. The HAT carries the L76K GPS (moved there in v0.11), the shock stage, the
+vibration motor and the buzzer, and plugs onto the base through two single-row connectors on opposite long
+edges: J8 (1x8 female) along the USB-C edge and J9 (1x9 male) along the J5 edge of the base, J10 (male) and
+J11 (female) on the hat. The rows differ in length and each board has one male and one female row, so the hat
+only fits one way. One or two batteries (battery 2 is optional).
 Section 3 covers the battery handling, section 4 the button, section 5 the status LED. Nothing here has run on
 hardware yet.
 
@@ -38,8 +40,8 @@ the base's admin key, the channels and a Bluetooth PIN.
 
 To flash from the checkout: `cd firmware/.meshtastic && pio run -e aio-collar -t upload`.
 The board uses the ESP32-S3 native USB port. If the port does not appear, hold the BOOT button
-(SW2, left edge, it is also the BOOT strap), tap RESET (SW1, right edge), release SW2 to enter the ROM
-bootloader, then upload again.
+(SW2, on the edge opposite the USB-C socket; it is also the BOOT strap), tap RESET (SW1, on the battery-plug
+end), release SW2 to enter the ROM bootloader, then upload again.
 After boot, SW2 is the Meshtastic user button (`BUTTON_PIN 0`); section 4 covers its sleep use.
 
 Pin map: see the comment block at the top of `variant.h`.
@@ -47,14 +49,15 @@ LoRa: SX1262 inside the RAK3112 (NSS 7, SCK 5, MOSI 6, MISO 3, RESET 8, BUSY 48,
 GPIO4, RF switch direction from DIO2, TCXO from DIO3 at 1.8 V; compare with Meshtastic's stock rak3312 variant,
 which uses the same module, before the first build).
 GPS (on the hat): Quectel L76K on GPIO44 (ESP RX) / GPIO43 (ESP TX) at 9600 baud through the hat connector,
-power switch GPIO14 (active low). v0.11 has no GPS WAKEUP, PPS or reset line.
+power switch GPIO14 (active low). No GPS WAKEUP, PPS or reset line (none since v0.11).
 Status LED (RGBW, common anode): green GPIO42, blue GPIO21, white GPIO13, all active low; red through the
 chargers' ~CHG line, which GPIO12 can also pull low (section 5).
 Battery 1: GPIO1 through a 1:2 divider. Battery 2: GPIO2, same divider. Charger pause lines:
 GPIO45 (charger 1) and GPIO46 (charger 2), high = paused. USB present: GPIO11.
 Charging: GPIO12 (low = either charger is charging; the same line as the red LED).
 Hat lines: buzzer GPIO40, vibration motor GPIO39, shock ARM GPIO38, shock PULSE GPIO41, shock sense GPIO10.
-GPIO9 (the v0.10 spare hat line) is not connected in v0.11.
+Spare hat line: GPIO9 (HAT_IO5, J8 pin 8, analog-capable). This hat leaves it unconnected and the firmware does
+not drive it.
 
 ## 2. Corrections: GeoCollar on the hat's outputs
 
@@ -81,7 +84,7 @@ The buzzer is shared with Meshtastic's own start, shutdown and button beeps: bot
 (Meshtastic keeps the pin between its beeps, and a beep here hands it back afterwards).
 
 There is no hardware "corrections off" switch on this board (the Heltec collar's GPIO7 is this board's LoRa chip
-select, and v0.11 has no spare line). To take the shock stage out of play, unplug the hat.
+select, and this hat has no switch on the spare line, GPIO9). To take the shock stage out of play, unplug the hat.
 
 Optional limits in the build flags: `-D COLLAR_MAX_INTENSITY=60` (caps every level), `-D COLLAR_SHOCK_BUDGET_MS=5000`,
 `-D COLLAR_WARN_BEFORE_SHOCK=0` (no tone before a shock).
@@ -184,11 +187,11 @@ the electrodes, measure the output, and check the law where you live before usin
 
 ## 4. SLEEP/WAKE button (storing the collar)
 
-SW2 (BOOT) is a side-push switch (Alps SKRTLAE010) on GPIO0. On the v0.11 base board it sits on the
-same edge as the USB-C socket, about 24 mm along from the socket centre (30 mm on v0.10, before the
-boards were shortened), with its plunger pointing out
-through the side of the enclosure like the USB port. The RESET button (SW1, same switch type) is on the
-opposite edge. It uses Meshtastic's own long-press shutdown,
+SW2 (BOOT) is a side-push switch (Alps SKRTLAE010) on GPIO0. On the v0.12 base board it sits on the
+edge opposite the USB-C socket (the J5 edge), about 8 mm from the battery-plug end, with its plunger
+pointing out through the side of the enclosure. The RESET button (SW1, same switch type) sits on the
+battery-plug end, in the corner next to the battery 2 plug (J7), and pushes from that end. Check the
+v0.12 3D model for the exact positions. SW2 uses Meshtastic's own long-press shutdown,
 so the firmware needs no extra button code:
 
 | Action | Result |
@@ -208,12 +211,12 @@ build; the button handling has changed between releases): two presses send the p
 turn the GPS off. Meshtastic 2.8 ignores its "Disable triple-click" setting, and the dog can press the
 button too, so GeoCollar turns the GPS straight back on (within a second, with Meshtastic's GPS beep).
 
-Mechanical advice: the switch stem ends at the board edge (0.25 mm proud of it), behind the front of
-the USB-C socket (check the v0.11 3D model for the exact offset), so the side wall needs a short plunger or a moulded
-silicone button that reaches it (travel 0.2 mm, 1.6 N). Seal it (silicone boot or O-ring) so the
-waterproof USB socket still means something. Keep the outside of the button flush or slightly recessed,
-with a raised lip around it, so a deliberate fingertip press works but a dog lying on the collar cannot
-hold it for 5 s. It is far enough from the USB-C socket that a cable does not block it.
+Mechanical advice: the switch stem ends at the board edge (check the v0.12 3D model for the exact
+offset), so the side wall needs a short plunger or a moulded silicone button that reaches it (travel
+0.2 mm, 1.6 N). Seal it (silicone boot or O-ring) so the waterproof USB socket still means something.
+Keep the outside of the button flush or slightly recessed, with a raised lip around it, so a deliberate
+fingertip press works but a dog lying on the collar cannot hold it for 5 s. It is on the other side
+from the USB-C socket, so a cable cannot block it.
 
 Sleep current (estimate from datasheet typical values, measure it on the first board): about 0.12 mA
 with two batteries. The 3.3 V regulator is the largest part (about 55 uA), then the two battery dividers
