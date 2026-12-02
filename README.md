@@ -78,7 +78,7 @@ Inside the fences the base makes no difference: the collar enforces them on its 
 | `firmware/GeoCollar/` | The Meshtastic module (C++). Fence engine, CaiXianLin frame builder, wire protocol, Meshtastic glue. |
 | `firmware/build.sh` | Checks out the latest Meshtastic patch release of the series in `firmware/MESHTASTIC_VERSION`, drops the module into `src/modules/optional/`, builds. |
 | `firmware/test/` | PC tests for everything that does not need hardware (`make -C firmware/test`). |
-| `firmware/aio_collar/` | The AIO collar board (v0.11: RAK3112 base board, plus a hat with the GPS, shock stage, motor and buzzer): Meshtastic board variant, the driver that plays GeoCollar's corrections on the hat, status LED and PC tests. Built with `firmware/build.sh aio-collar`, which includes GeoCollar. See [firmware/aio_collar/README.md](firmware/aio_collar/README.md). |
+| `firmware/aio_collar/` | The AIO collar board (v0.12: RAK3112 base board, plus a hat with the GPS, shock stage, motor and buzzer): Meshtastic board variant, the driver that plays GeoCollar's corrections on the hat, status LED and PC tests. Built with `firmware/build.sh aio-collar`, which includes GeoCollar. See [firmware/aio_collar/README.md](firmware/aio_collar/README.md). |
 | `base/` | Base station app (Python, FastAPI, Leaflet map), Dockerfile, and Home Assistant app manifest. |
 | `app/` | Phone app for Android and iOS ([Capacitor](https://capacitorjs.com), plain JavaScript, Leaflet map). See [app/README.md](app/README.md). |
 | `docs/protocol.md` | Message format between collars and base, and between a collar and the phone app. |
@@ -183,7 +183,7 @@ any hardware.
 - Corrections stop as soon as the dog is confirmed outside: correcting a dog that is trying to come
   home teaches the wrong thing.
 - Heltec Wireless Tracker: fit a hardware disable switch (GPIO 7 to ground). The AIO collar has no
-  spare pin for one: unplug its hat to take the shock stage out. Either way, test with the electrodes
+  such switch: unplug its hat to take the shock stage out. Either way, test with the electrodes
   removed.
 - Electronic shock collars are banned or restricted in some places. Check local law; beep and
   vibrate alone may be enough.

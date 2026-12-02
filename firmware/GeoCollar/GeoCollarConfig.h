@@ -9,8 +9,9 @@
 // (screen), 33-36 (GNSS), 43-44 (serial console) and 45-46 (I2C, also boot straps). GPIO 4-7
 // are free, not boot straps, and on ADC1, so GeoCollar uses those.
 
-// The AIO collar board (firmware/aio_collar) has its own buzzer, motor and shock stage, and no
-// spare GPIO: 5 and 7 are its LoRa clock and chip select. No collar data line, no switch.
+// The AIO collar board (firmware/aio_collar) has its own buzzer, motor and shock stage. 5 and 7 are
+// its LoRa clock and chip select, and its one spare line (GPIO9, on the hat connector) is wired to
+// nothing on the hat. No collar data line, no switch.
 #if defined(AIO_COLLAR)
 #undef GEOCOLLAR_TX_PIN
 #define GEOCOLLAR_TX_PIN -1

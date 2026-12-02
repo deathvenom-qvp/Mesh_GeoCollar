@@ -1,13 +1,15 @@
 // AIO GPS pet collar - Meshtastic variant
-// Board revision v0.11: RAKwireless RAK3112 (ESP32-S3 + SX1262 in one module, 16 MB flash, 8 MB PSRAM)
+// Board revision v0.12: RAKwireless RAK3112 (ESP32-S3 + SX1262 in one module, 16 MB flash, 8 MB PSRAM)
 // on the BASE board with USB-C and two BQ24074 chargers (battery 2 is optional).
 // The HAT board carries the Quectel L76K GNSS (moved there in v0.11), the shock stage, the vibration motor and
-// the buzzer, reached through the keyed 2 x 8 hat connector (one male and one female row on each board).
+// the buzzer, reached through two single-row hat connectors on opposite long edges (J8 1x8 female and J9 1x9
+// male on the base, J10 male and J11 female on the hat). The rows differ in length and each board has one male
+// and one female row, so a hat turned around does not fit. Both boards are 30.0 x 50.0 mm.
 // One RGBW status LED (XL-5050RGBW, common anode on 3V3) replaces the v0.10 CHG and STAT LEDs.
 //
 // RAK3112 module pin -> ESP32-S3 GPIO (see the schematic, sheet "2 MCU and radios"):
-//   pin 24 IO0   BOOT button SW2 (left edge; Meshtastic user button, also the BOOT strap)
-//   pin 17 EN    RESET button SW1 (right edge)
+//   pin 24 IO0   BOOT button SW2 (J5 edge, opposite USB-C; Meshtastic user button, also the BOOT strap)
+//   pin 17 EN    RESET button SW1 (battery-plug end, next to J7)
 //   pin 19 IO42  status LED green  (LED_STAT, active LOW, 100R R15)
 //   pin 41 IO21  status LED blue   (LED_B,    active LOW, 100R R21)
 //   pin 33 IO13  status LED white  (LED_W,    active LOW, 100R R50)
@@ -20,19 +22,20 @@
 //   pin 31 IO11  USB present (VBUS divider, HIGH = external power)
 //   pin 32 IO12  ~CHG of both chargers, wired together (LOW = charging; R8 100k pull-up). Also the red LED:
 //                the firmware pulls it low (open drain) to light red when not on USB, and reads it otherwise
-//   GPS (on the hat in v0.11, through the hat connector):
-//   pin  6 IO44  GPS TXD -> ESP RX (J9.7)                pin  7 IO43  ESP TX -> GPS RXD (J9.5, 1k series R20 on the hat)
-//   pin 34 IO14  GPS power P-FET gate on the hat (J8.8, LOW = GPS on)
-//   v0.11: no GPS WAKEUP and no 1PPS line any more (IO21 and IO13 now drive the status LED)
+//   GPS (on the hat since v0.11, through the hat connector):
+//   pin  6 IO44  GPS TXD -> ESP RX (J8.2)                pin  7 IO43  ESP TX -> GPS RXD (J8.1, 1k series R20 on the hat)
+//   pin 34 IO14  GPS power P-FET gate on the hat (J8.3, LOW = GPS on)
+//   Since v0.11: no GPS WAKEUP and no 1PPS line any more (IO21 and IO13 now drive the status LED)
 //   pin 40 IO17  I2C SDA / pin 39 IO18 I2C SCL (screen header J5 and the hat connector)
 //   pin 2/3      native USB D-/D+ (console on USB CDC)
-//   Hat connector J9 (male on the base): 1 HAT_IO1, 2 HAT_IO2, 3 HAT_IO3, 4 HAT_IO4, 5 GPS RXD, 6 HAT_IO6,
-//   7 GPS TXD, 8 GND. The v0.11 correction hat uses the I/O lines like this:
+//   Hat connector J8 (1x8 female on the base, USB-C edge; J10 on the hat): 1 GPS RXD (IO43), 2 GPS TXD (IO44),
+//   3 GPS power enable (IO14), 4 3V3, 5 GND, 6 SDA, 7 SCL, 8 HAT_IO5 (IO9, spare, not connected on this hat).
+//   Hat connector J9 (1x9 male on the base, J5 edge; J11 on the hat): 1 HAT_IO4, 2 HAT_IO1, 3 HAT_IO2,
+//   4 HAT_IO3, 5 HAT_IO6, 6 GND, 7-8 VSYS, 9 USB present (IO11). The v0.12 correction hat uses the I/O lines:
 //   pin 13 IO40  HAT_IO1 = buzzer                        pin 12 IO39  HAT_IO2 = vibration motor
 //   pin 11 IO38  HAT_IO3 = shock ARM (charge pump, must toggle)
 //   pin 18 IO41  HAT_IO4 = shock PULSE                   pin 30 IO10  HAT_IO6 = shock sense (ADC1_CH9)
-//   Hat connector J8 (female on the base): 1-2 VSYS, 3 GND, 4 3V3, 5 SDA, 6 SCL, 7 USB present (IO11),
-//   8 GPS power enable (IO14). IO9 (the v0.10 spare HAT_IO5) is no longer connected.
+//   pin 28 IO9   HAT_IO5 = spare (J8.8, ADC1_CH8; not connected on this hat)
 //
 // Inside the RAK3112 (RAK datasheet), not on module pins:
 //   SX1262 NSS IO7, SCK IO5, MOSI IO6, MISO IO3, NRESET IO8, BUSY IO48, DIO1 IO47,
@@ -102,7 +105,7 @@
 #define GPS_BAUDRATE 9600
 #define PIN_GPS_EN 14 // P-channel FET in the GPS VCC line on the hat (R19 100k pull-up = off)
 #define GPS_EN_ACTIVE LOW
-// v0.11: no PIN_GPS_STANDBY and no PIN_GPS_PPS (those GPIOs now drive the status LED)
+// Since v0.11: no PIN_GPS_STANDBY and no PIN_GPS_PPS (those GPIOs now drive the status LED)
 #define GPS_THREAD_INTERVAL 50
 
 // ---------------------------------------------------------------- power
@@ -127,3 +130,4 @@
 #define COLLAR_PIN_SHOCK_PULSE 41 // HAT_IO4: each rising edge fires one hardware-limited (~28 us) primary pulse
 #define COLLAR_PIN_SHOCK_SENSE 10 // HAT_IO6: switched primary rail (HV_SW) through a 47k/47k divider (ADC1_CH9)
 #define COLLAR_PIN_USB_PRESENT EXT_PWR_DETECT
+#define COLLAR_PIN_HAT_IO5 9 // spare on J8 pin 8 (ADC1_CH8); not used by this firmware or this hat

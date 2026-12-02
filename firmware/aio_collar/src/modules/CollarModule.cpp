@@ -8,7 +8,7 @@
 //   IO41 (HAT_IO4) each rising edge fires one primary pulse; width is limited in hardware to ~28 us (v0.5: R35 33k, C23 1 nF).
 //   IO10 (HAT_IO6) reads the switched primary rail / 2: proves the stage armed and disarmed.
 //   USB present (IO11, USB_PRESENT on the hat connector) disarms the stage in hardware too.
-//   IO0  side-push BOOT button (SW2) on the USB edge of the base: see variant_shutdown() at the end of this file.
+//   IO0  side-push BOOT button (SW2) on the base edge opposite USB-C: see variant_shutdown() at the end of this file.
 //
 // Untested on hardware - build, bench-test with a dummy load and measure the output before any use.
 
@@ -299,7 +299,7 @@ int32_t CollarModule::runOnce()
 // output is left on: stop the module (this also disarms the shock stage) and let go of every output pin.
 // In deep sleep the pins float and the board's resistors hold everything off: the buzzer and motor MOSFET
 // gates have 100k pull-downs, the shock stage cannot arm without the GPIO38 square wave, and the GPS P-FET
-// gate (on the hat in v0.11) has a 100k pull-up (R19), so the L76K stays unpowered. No gpio_hold is used, so nothing stays latched
+// gate (on the hat since v0.11) has a 100k pull-up (R19), so the L76K stays unpowered. No gpio_hold is used, so nothing stays latched
 // after the next start.
 void variant_shutdown()
 {
