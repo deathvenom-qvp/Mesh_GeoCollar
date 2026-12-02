@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.20.1
+
+AIO collar board v0.13. New AIO collar firmware only; the base, the Heltec firmware and the phone app are
+unchanged. **Nothing in this release has run on hardware**: the AIO firmware is checked by its PC tests and
+compiled only by GitHub's build.
+
+- **The AIO collar's vibration motor stays within its rating** (new AIO firmware). Board v0.13 feeds the motor
+  straight from the battery (R26 is now 0 ohm), so a full-strength vibration put up to 4.4 V on a 3.7 V motor.
+  Level 100 is now 88 % PWM, about 3.7 V on a full battery, and lower levels scale with it. Not yet felt on a
+  real motor.
+- **Docs for board v0.13**: the AIO firmware README (checked net by net against the v0.13 board: no pin moved),
+  where the antennas go, battery plug polarity, charge currents and what to check on the first board.
+
 ## 0.20.0
 
 A line-by-line check that the AIO collar board, the Heltec collars, the base and the phone app work

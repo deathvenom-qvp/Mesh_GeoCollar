@@ -1,12 +1,30 @@
 # Meshtastic firmware for the AIO GPS collar
 
-Board revision v0.12: two boards, both 30.0 x 50.0 mm. The BASE carries the RAK3112 module (ESP32-S3 with
+Board revision v0.13: two boards, both 30.0 x 50.0 mm. The BASE carries the RAK3112 module (ESP32-S3 with
 the SX1262 LoRa radio inside), USB-C, both chargers and battery plugs, the BOOT and RESET buttons, the RGBW
 status LED and the screen header. The HAT carries the L76K GPS (moved there in v0.11), the shock stage, the
 vibration motor and the buzzer, and plugs onto the base through two single-row connectors on opposite long
 edges: J8 (1x8 female) along the USB-C edge and J9 (1x9 male) along the J5 edge of the base, J10 (male) and
 J11 (female) on the hat. The rows differ in length and each board has one male and one female row, so the hat
 only fits one way. One or two batteries (battery 2 is optional).
+
+**v0.13 and this firmware.** v0.13 (2 Dec 2026) changed part values only, to cut JLCPCB Extended parts: no net
+and no ESP32-S3 pin moved, so the v0.12 firmware runs on it unchanged. Checked net by net against PCB_v13 in
+EasyEDA: every module pin in the pin map below, both hat connectors (J8 to J10 and J9 to J11 meet pin for pin when
+the hat is turned over onto the base), the chargers, the USB-C detector and the shock stage. The changes that matter
+on the bench, from `CHANGES_v0.13.md` in the project files:
+
+* R26 is now 0 ohm, so the motor gets the full supply (up to 4.2 V on battery, 4.4 V on USB) against its 3.7 V
+  rating. The firmware therefore runs the motor at most at 88 % PWM (level 100), about 3.7 V on average from a
+  full battery (`COLLAR_VIBE_MAX_DUTY`). Check the motor's strength on the bench.
+* R11/R12 are now 33k/47k (same 0.59 ratio): GPIO11 (USB present) reads about 2.8 to 3.2 V on USB.
+* Q8 is now an AO3400A: shock pulses may come out about 5 % stronger. The HV reservoir is now 5 x 22 uF 0603 plus
+  3 x 10 uF 0402 (was 8 x 22 uF 0402). Measure the output again before tuning the level table in section 2.
+* C2 and C26 (on the battery pins) are now 10 uF 0402. The battery detection in section 3 relies on that
+  capacitor sagging through the divider when a charger is paused; a smaller one only sags faster, and the PC
+  simulation passes with 2 to 10 uF.
+* R5 is now 2.2k: charger 1's input limit is about 0.73 A, charger 2's (R41 2.4k) about 0.67 A.
+
 Section 3 covers the battery handling, section 4 the button, section 5 the status LED. Nothing here has run on
 hardware yet.
 
@@ -46,16 +64,27 @@ After boot, SW2 is the Meshtastic user button (`BUTTON_PIN 0`); section 4 covers
 
 Pin map: see the comment block at the top of `variant.h`.
 LoRa: SX1262 inside the RAK3112 (NSS 7, SCK 5, MOSI 6, MISO 3, RESET 8, BUSY 48, DIO1 47, RF switch power
-GPIO4, RF switch direction from DIO2, TCXO from DIO3 at 1.8 V; compare with Meshtastic's stock rak3312 variant,
-which uses the same module, before the first build).
+GPIO4, RF switch direction from DIO2, TCXO from DIO3 at 1.8 V). The SPI, reset, BUSY, DIO1 and GPIO4 pins match
+RAK's RAK3112 datasheet ("Internal Connections" table: GPIO4 is the SX1262 RF switch power). DIO2 and DIO3 are not in
+RAK's datasheet; they match Meshtastic's stock rak3312/rak3112 variant.
+Antennas: the board uses the RAK3112-9-SM-I, the version with MHF4 (IPEX) sockets on the module. Its RF_LoRa and
+RF_WiFi pads (module pins 37 and 15) are only live on the version without sockets, so the PCB leaves them
+unconnected, which is correct. Both antennas plug into the module itself: **fit a 915 MHz antenna to the LoRa
+socket before the first power-up** (a LoRa transmission with no antenna can damage the SX1262, and Meshtastic
+transmits soon after starting), and a 2.4 GHz antenna to the other one (see section 2). The GPS antenna plugs into
+J4 (U.FL) on the hat; it is passive only, because the L76K's VDD_RF (antenna bias) is not connected.
 GPS (on the hat): Quectel L76K on GPIO44 (ESP RX) / GPIO43 (ESP TX) at 9600 baud through the hat connector,
 power switch GPIO14 (active low). No GPS WAKEUP, PPS or reset line (none since v0.11).
 Status LED (RGBW, common anode): green GPIO42, blue GPIO21, white GPIO13, all active low; red through the
 chargers' ~CHG line, which GPIO12 can also pull low (section 5).
-Battery 1: GPIO1 through a 1:2 divider. Battery 2: GPIO2, same divider. Charger pause lines:
+Battery 1: GPIO1 through a 1:2 divider (200k/200k). Battery 2: GPIO2, same divider. Battery plugs J2 and J7
+(JST PH 2.0): pin 1 is battery +, pin 2 is ground. JST PH leads are not wired the same way by every seller, so
+check the lead against the board before plugging in. Charger pause lines:
 GPIO45 (charger 1) and GPIO46 (charger 2), high = paused. USB present: GPIO11.
 Charging: GPIO12 (low = either charger is charging; the same line as the red LED).
 Hat lines: buzzer GPIO40, vibration motor GPIO39, shock ARM GPIO38, shock PULSE GPIO41, shock sense GPIO10.
+Debug screen header J5 (not fitted in production): 1 GND, 2 3V3, 3 SCL (GPIO18), 4 SDA (GPIO17), with 4.7k
+pull-ups on the base. Many SSD1306 modules have VCC and GND the other way round, so check yours first.
 Spare hat line: GPIO9 (HAT_IO5, J8 pin 8, analog-capable). This hat leaves it unconnected and the firmware does
 not drive it.
 
@@ -73,7 +102,7 @@ hardware:
 | GeoCollar | AIO hat |
 |---|---|
 | Beep | buzzer at full volume (2.7 kHz, 50 % duty); a CaiXianLin beep has no level |
-| Vibrate, level N | motor PWM at N % |
+| Vibrate, level N | motor PWM at 0.88 x N % (88 % at level 100, the motor's 3.7 V on a full battery) |
 | Shock, level N | warning tone 0.5 s, arm, then pulses at 5 + 0.75 x N per second (level 30: about 27 per second) |
 
 Duration: 300 ms to 3 s (GeoCollar's own cap). If the stage refuses a shock (USB power present, its own time
@@ -87,7 +116,7 @@ There is no hardware "corrections off" switch on this board (the Heltec collar's
 select, and this hat has no switch on the spare line, GPIO9). To take the shock stage out of play, unplug the hat.
 
 Optional limits in the build flags: `-D COLLAR_MAX_INTENSITY=60` (caps every level), `-D COLLAR_SHOCK_BUDGET_MS=5000`,
-`-D COLLAR_WARN_BEFORE_SHOCK=0` (no tone before a shock).
+`-D COLLAR_WARN_BEFORE_SHOCK=0` (no tone before a shock), `-D COLLAR_VIBE_MAX_DUTY=88` (motor PWM at level 100, in %).
 
 GeoCollar's phone link, lost beacon and home anchor use Bluetooth: the RAK3112's Wi-Fi/BLE MHF4 socket needs its
 2.4 GHz antenna fitted, or the phone only connects from very close and the lost beacon is barely heard.
@@ -133,7 +162,12 @@ resetting, so then the esp_timer deadline is what stops it. On a reset it stops 
 The board has two battery plugs: J2 (battery 1) and J7 (battery 2, optional). Each has its own
 BQ24074 charger, and each charger feeds the shared supply rail through an ideal diode.
 
-* **Charging:** on USB each battery charges on its own to 4.2 V, with its own current limit.
+* **Charging:** on USB each battery charges on its own to 4.2 V, with its own current limit. Each charger is set
+  to 0.89 A (R6 and R39, 1k), but its input limit caps that: 0.5 A on a plain USB port or a USB-C charger that
+  offers only default current, about 0.73 A (charger 1) and 0.67 A (charger 2) on a 1.5 A or 3 A USB-C charger
+  (the TUSB320 detector picks the mode). Use cells of at least 750 mAh so no battery charges faster than 1C, or
+  raise R6/R39 for smaller cells. On a plain USB port the two chargers together can ask for 1 A; the BQ24074 backs
+  off if the port's voltage sags, but a computer port may still cut out.
 * **Balancing:** done by the hardware. Off USB the fuller battery carries the load until the two
   voltages meet, then they share. Neither battery can push current into the other.
 * **One or two:** `CollarBattery` works out which plugs really have a battery. Off USB an empty
@@ -187,12 +221,15 @@ the electrodes, measure the output, and check the law where you live before usin
 
 ## 4. SLEEP/WAKE button (storing the collar)
 
-SW2 (BOOT) is a side-push switch (Alps SKRTLAE010) on GPIO0. On the v0.12 base board it sits on the
+SW2 (BOOT) is a side-push switch (Alps SKRTLAE010) on GPIO0. On the v0.13 base board (same place since v0.12) it sits on the
 edge opposite the USB-C socket (the J5 edge), about 8 mm from the battery-plug end, with its plunger
 pointing out through the side of the enclosure. The RESET button (SW1, same switch type) sits on the
 battery-plug end, in the corner next to the battery 2 plug (J7), and pushes from that end. Check the
-v0.12 3D model for the exact positions. SW2 uses Meshtastic's own long-press shutdown,
-so the firmware needs no extra button code:
+v0.13 3D model for the exact positions. SW2 uses Meshtastic's own long-press shutdown,
+so the firmware needs no extra button code. Both buttons use terminals 2 (ground) and 3 (EN for SW1, GPIO0 for
+SW2). Alps' terminal drawing could not be checked, so before the first power-up measure each button with a meter:
+open when released, closed when pressed. If one reads closed all the time, the board would sit in reset (SW1) or
+in the bootloader (SW2). What SW2 does:
 
 | Action | Result |
 |---|---|
@@ -211,7 +248,7 @@ build; the button handling has changed between releases): two presses send the p
 turn the GPS off. Meshtastic 2.8 ignores its "Disable triple-click" setting, and the dog can press the
 button too, so GeoCollar turns the GPS straight back on (within a second, with Meshtastic's GPS beep).
 
-Mechanical advice: the switch stem ends at the board edge (check the v0.12 3D model for the exact
+Mechanical advice: the switch stem ends at the board edge (check the v0.13 3D model for the exact
 offset), so the side wall needs a short plunger or a moulded silicone button that reaches it (travel
 0.2 mm, 1.6 N). Seal it (silicone boot or O-ring) so the waterproof USB socket still means something.
 Keep the outside of the button flush or slightly recessed, with a raised lip around it, so a deliberate
@@ -221,13 +258,16 @@ from the USB-C socket, so a cable cannot block it.
 Sleep current (estimate from datasheet typical values, measure it on the first board): about 0.12 mA
 with two batteries. The 3.3 V regulator is the largest part (about 55 uA), then the two battery dividers
 (about 9 uA each), the ESP32-S3 module (about 10 to 20 uA), the two ideal diodes (7 uA each) and the two
-chargers (4 uA each). That is about 3 mAh a day, so a full 900 mAh battery would last roughly 10 months
-asleep. To look after the cells, store them at about half charge and top them up every 3 months, or
+chargers (4 uA each). Not counted: the L76K's backup supply (V_BCKP is on the hat's 3.3 V, so it stays powered
+while the GPS is off and keeps its almanac for a fast restart). That is about 3 mAh a day, so a full 900 mAh battery
+would last roughly 10 months asleep. To look after the cells, store them at about half charge and top them up every 3 months, or
 unplug the battery for longer storage.
 
 ## 5. Status LED
 
-One RGBW LED (XL-5050RGBW, common anode) shows everything. The scheme agreed for v0.11, in
+One RGBW LED (XL-5050RGBW, common anode; pins 1 to 4 are the anodes on 3V3, cathodes: 5 red, 6 green (GPIO42),
+7 blue (GPIO21), 8 white (GPIO13), as the EasyEDA symbol names them; the colour of each pin is not confirmed against
+XINGLIGHT's drawing, so check it on the first board) shows everything. The scheme agreed for v0.11, in
 `src/modules/CollarLedPattern.h`; when two apply, the higher row wins:
 
 | State | Colour | Pattern |
